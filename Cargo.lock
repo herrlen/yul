@@ -2111,6 +2111,7 @@ dependencies = [
  "lenny-core",
  "log",
  "serde_json",
+ "url",
  "webview2-com",
  "windows",
  "windows-core",

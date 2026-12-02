@@ -9,6 +9,7 @@ mod cookies_win;
 mod engine;
 mod keychain;
 mod keys;
+mod servo_host;
 #[cfg(windows)]
 mod snapshot_win;
 mod stack;

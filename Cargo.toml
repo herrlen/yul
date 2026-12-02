@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/core", "crates/app"]
+# Engine A (Servo) wird separat im Servo-Workspace gebaut, siehe servo-host/build.ps1.
+exclude = ["servo-host"]
 
 [workspace.package]
 version = "0.1.0"

@@ -1,0 +1,51 @@
+# Engine A für Lenny: Servo in einem eigenen Prozess (lenny-servo.exe).
+#
+# Wird NICHT mit dem Lenny-Workspace gebaut, sondern als Mitglied des Servo-Workspaces
+# (Junction D:\lenny\servo\ports\lenny-host -> dieser Ordner), damit die Servo-Artefakte
+# wiederverwendet werden. Bauen: .\servo-host\build.ps1
+[package]
+name = "lenny-servo"
+version = "0.1.0"
+edition = "2024"
+license = "MPL-2.0"
+publish = false
+
+[[bin]]
+name = "lenny-servo"
+path = "src/main.rs"
+
+[dependencies]
+base64 = { workspace = true }
+cookie = { workspace = true }
+euclid = { workspace = true }
+image = { workspace = true }
+keyboard-types = { workspace = true }
+# Gleiche Log-Stufe wie servoshell, sonst wird halb Servo neu gebaut.
+log = { workspace = true, features = ["release_max_level_info"] }
+raw-window-handle = { workspace = true }
+rustls = { workspace = true, features = ["aws-lc-rs"] }
+serde_json = { workspace = true }
+time = { workspace = true }
+url = { workspace = true }
+winit = { workspace = true }
+# Dieselben Features wie servoshell (Standard-Build), damit `servo` nicht neu kompiliert wird.
+servo = { workspace = true, default-features = false, features = [
+    "background_hang_monitor",
+    "bluetooth",
+    "geolocation",
+    "testbinding",
+    "default_web_features",
+    "default_tooling",
+    "bundled",
+    "gamepad",
+    "webgpu",
+    "webgl",
+    "webxr",
+    "devtools",
+    "harfrust",
+    "multiprocess",
+    "js_jit",
+    "media-gstreamer",
+    "no-wgl",
+] }
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_Console"] }

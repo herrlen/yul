@@ -38,8 +38,14 @@ pub enum EngineEvent {
     Captured(Box<Capture>),
     /// Gesundheitswerte für den Router (JSON aus `health.js`).
     Health(String),
-    /// Ergebnis von [`WebEngine::read_cookies`]: alle Cookies des Profils.
+    /// Ergebnis von [`WebEngine::read_cookies`]: alle Cookies des Profils (WebView2) bzw.
+    /// die für das Ziel geltenden (Servo).
     Cookies(Vec<Cookie>),
+    /// Nachricht einer Seite in Servo (`window.ipc.postMessage`); wird auf dem UI-Thread
+    /// mit [`WebEngine::on_ipc`] verarbeitet (dort liegt der Seiten-Compiler).
+    Ipc(String),
+    /// Servo ist abgestürzt (Ansicht 0: der ganze Servo-Prozess).
+    Crashed(String),
 }
 
 pub type Events = Sender<(ViewId, EngineEvent)>;
@@ -85,6 +91,25 @@ impl Parent {
     pub fn of(w: &impl HasWindowHandle) -> Result<Self, HandleError> {
         Ok(Self(w.window_handle()?.as_raw()))
     }
+
+    /// Fenster-Handle (HWND) unter Windows – für Servo, das im eigenen Prozess läuft.
+    pub fn hwnd(&self) -> Option<isize> {
+        match self.0 {
+            RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
+            _ => None,
+        }
+    }
+
+    /// Holt den Tastaturfokus ins Lenny-Fenster zurück (z. B. aus dem Servo-Kindfenster).
+    pub fn focus(&self) {
+        #[cfg(windows)]
+        if let Some(h) = self.hwnd() {
+            use windows::Win32::Foundation::HWND;
+            use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+            // SAFETY: Das Hauptfenster lebt so lange wie die App.
+            let _ = unsafe { SetFocus(Some(HWND(h as *mut _))) };
+        }
+    }
 }
 
 impl HasWindowHandle for Parent {
@@ -103,15 +128,91 @@ pub struct Shared {
 
 pub struct WebEngine {
     pub id: ViewId,
-    /// Engine A ist (bis Servo gebaut werden kann) eine WebView2 mit eigenem, isoliertem
-    /// Profil – damit lassen sich Router und Cookie-Sync schon jetzt echt testen.
+    /// Engine A ist Servo (eigener Prozess); ohne `lenny-servo.exe` optional eine WebView2
+    /// mit eigenem, isoliertem Profil als Platzhalter.
     pub kind: EngineKind,
-    view: Rc<WebView>,
+    backend: Backend,
     events: Events,
     repaint: egui::Context,
+    compiler: Rc<RefCell<Compiler>>,
+}
+
+enum Backend {
+    Wry(Rc<WebView>),
+    Servo(crate::servo_host::ServoView),
+}
+
+/// Init-Skripte, die jede Seite bekommt (in beiden Engines gleich).
+pub const PAGE_SCRIPTS: [&str; 4] = [SHORTCUT_SCRIPT, compiler::COSMETIC_JS, SNAPSHOT_JS, HEALTH_JS];
+
+/// Verarbeitet eine `window.ipc`-Nachricht einer Seite. `inject` spielt CSS zurück.
+fn handle_ipc(id: ViewId, body: &str, comp: &RefCell<Compiler>, ctx: &egui::Context, send: &dyn Fn(EngineEvent), inject: &dyn Fn(&str)) {
+    // Jede Seite kann IPC senden – nur bekannte Nachrichten annehmen, Eingaben begrenzen.
+    if let Some(action) = body.strip_prefix("key:").and_then(Action::from_ipc) {
+        send(EngineEvent::Shortcut(action));
+        return;
+    }
+    if let Some(json) = body.strip_prefix("health:") {
+        if json.len() < 4096 {
+            send(EngineEvent::Health(json.to_owned()));
+        }
+        return;
+    }
+    let Ok(mut c) = comp.try_borrow_mut() else { return };
+    let css = if let Some(url) = body.strip_prefix("cosmetic-url:") {
+        c.cosmetic_css_for(id, url)
+    } else if let Some(json) = body.strip_prefix("cosmetic-classes:") {
+        compiler::parse_class_message(json).and_then(|(cl, ids)| c.cosmetic_generic_css(id, &cl, &ids))
+    } else if let Some(what) = body.strip_prefix("consent:") {
+        if what.len() < 64 {
+            c.record_consent(id, what);
+            ctx.request_repaint();
+        }
+        None
+    } else {
+        None
+    };
+    drop(c);
+    if let Some(css) = css {
+        inject(&compiler::inject_css_script(&css));
+    }
 }
 
 impl WebEngine {
+    /// Neue Ansicht in Servo (Engine A).
+    pub fn new_servo(
+        id: ViewId,
+        host: Rc<crate::servo_host::ServoHost>,
+        url: Option<&str>,
+        visible: bool,
+        shared: &Shared,
+    ) -> Self {
+        let view = crate::servo_host::ServoView::new(id, host, url, visible, shared.repaint.clone());
+        Self {
+            id,
+            kind: EngineKind::A,
+            backend: Backend::Servo(view),
+            events: shared.events.clone(),
+            repaint: shared.repaint.clone(),
+            compiler: shared.compiler.clone(),
+        }
+    }
+
+    /// `true`, wenn diese Ansicht in Servo läuft (und nicht im WebView2-Platzhalter).
+    pub fn is_servo(&self) -> bool {
+        matches!(self.backend, Backend::Servo(_))
+    }
+
+    /// Nachricht einer Servo-Seite (siehe [`EngineEvent::Ipc`]).
+    pub fn on_ipc(&self, body: &str) {
+        let (tx, ctx, id) = (self.events.clone(), self.repaint.clone(), self.id);
+        let send = move |ev: EngineEvent| {
+            let _ = tx.send((id, ev));
+            ctx.request_repaint();
+        };
+        handle_ipc(self.id, body, &self.compiler, &self.repaint, &send, &|js| self.eval(js));
+    }
+
     /// Neue WebView. `url = None` zeigt die leere Startseite.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
@@ -153,50 +254,24 @@ impl WebEngine {
 
         let (comp, slot, ctx) = (shared.compiler.clone(), view_slot.clone(), shared.repaint.clone());
         let on_ipc = move |req: wry::http::Request<String>| {
-            // Jede Seite kann IPC senden – nur bekannte Nachrichten annehmen, Eingaben begrenzen.
-            let body = req.body();
-            if let Some(action) = body.strip_prefix("key:").and_then(Action::from_ipc) {
-                send(EngineEvent::Shortcut(action));
-                return;
-            }
-            if let Some(json) = body.strip_prefix("health:") {
-                if json.len() < 4096 {
-                    send(EngineEvent::Health(json.to_owned()));
+            let inject = |js: &str| {
+                if let Some(view) = slot.get().and_then(Weak::upgrade) {
+                    let _ = view.evaluate_script(js);
                 }
-                return;
-            }
-            let Ok(mut c) = comp.try_borrow_mut() else { return };
-            let css = if let Some(url) = body.strip_prefix("cosmetic-url:") {
-                c.cosmetic_css_for(id, url)
-            } else if let Some(json) = body.strip_prefix("cosmetic-classes:") {
-                compiler::parse_class_message(json).and_then(|(cl, ids)| c.cosmetic_generic_css(id, &cl, &ids))
-            } else if let Some(what) = body.strip_prefix("consent:") {
-                if what.len() < 64 {
-                    c.record_consent(id, what);
-                    ctx.request_repaint();
-                }
-                None
-            } else {
-                None
             };
-            drop(c);
-            if let Some(css) = css
-                && let Some(view) = slot.get().and_then(Weak::upgrade)
-            {
-                let _ = view.evaluate_script(&compiler::inject_css_script(&css));
-            }
+            handle_ipc(id, req.body(), &comp, &ctx, &send, &inject);
         };
 
-        let builder = WebViewBuilder::new_with_web_context(context)
+        let mut builder = WebViewBuilder::new_with_web_context(context)
             .with_bounds(Rect {
                 position: LogicalPosition::new(0, 0).into(),
                 size: LogicalSize::new(0, 0).into(),
             })
-            .with_visible(visible)
-            .with_initialization_script_for_main_only(SHORTCUT_SCRIPT, true)
-            .with_initialization_script_for_main_only(compiler::COSMETIC_JS, true)
-            .with_initialization_script_for_main_only(SNAPSHOT_JS, true)
-            .with_initialization_script_for_main_only(HEALTH_JS, true)
+            .with_visible(visible);
+        for script in PAGE_SCRIPTS {
+            builder = builder.with_initialization_script_for_main_only(script, true);
+        }
+        let builder = builder
             .with_on_page_load_handler(on_load)
             .with_document_title_changed_handler(on_title)
             .with_new_window_req_handler(on_new_window)
@@ -232,102 +307,166 @@ impl WebEngine {
             log::error!("Seiten-Compiler konnte nicht installiert werden: {e}");
         }
 
-        Ok(Self { id, kind, view, events: shared.events.clone(), repaint: shared.repaint.clone() })
+        Ok(Self {
+            id,
+            kind,
+            backend: Backend::Wry(view),
+            events: shared.events.clone(),
+            repaint: shared.repaint.clone(),
+            compiler: shared.compiler.clone(),
+        })
     }
 
-    /// Liest alle Cookies dieser Engine; Ergebnis kommt als [`EngineEvent::Cookies`].
-    pub fn read_cookies(&self) {
+    /// Liest die Cookies dieser Engine (WebView2: alle, Servo: die für `target` geltenden);
+    /// Ergebnis kommt als [`EngineEvent::Cookies`].
+    pub fn read_cookies(&self, target: &str) {
+        let view = match &self.backend {
+            Backend::Servo(s) => return s.read_cookies(target),
+            Backend::Wry(v) => v,
+        };
         let (tx, ctx, id) = (self.events.clone(), self.repaint.clone(), self.id);
         let done = Box::new(move |cookies: Vec<Cookie>| {
             let _ = tx.send((id, EngineEvent::Cookies(cookies)));
             ctx.request_repaint();
         });
         #[cfg(windows)]
-        crate::cookies_win::read_all(&self.view, done);
+        crate::cookies_win::read_all(view, done);
         #[cfg(not(windows))]
-        done(Vec::new());
+        {
+            let _ = view;
+            done(Vec::new());
+        }
     }
 
     /// Setzt Cookies (und löscht `removed`); gibt zurück, wie viele gesetzt wurden.
     pub fn write_cookies(&self, cookies: &[Cookie], removed: &[Cookie]) -> usize {
+        let view = match &self.backend {
+            Backend::Servo(s) => return s.write_cookies(cookies, removed),
+            Backend::Wry(v) => v,
+        };
         #[cfg(windows)]
-        return crate::cookies_win::write(&self.view, cookies, removed);
+        return crate::cookies_win::write(view, cookies, removed);
         #[cfg(not(windows))]
         {
-            let _ = (cookies, removed);
+            let _ = (view, cookies, removed);
             0
         }
     }
 
     pub fn navigate(&self, url: &str) {
-        if let Err(e) = self.view.load_url(url) {
-            log::warn!("load_url({url}) fehlgeschlagen: {e}");
+        match &self.backend {
+            Backend::Wry(v) => {
+                if let Err(e) = v.load_url(url) {
+                    log::warn!("load_url({url}) fehlgeschlagen: {e}");
+                }
+            }
+            Backend::Servo(s) => s.navigate(url),
         }
     }
 
     pub fn eval(&self, js: &str) {
-        if let Err(e) = self.view.evaluate_script(js) {
-            log::warn!("evaluate_script: {e}");
+        match &self.backend {
+            Backend::Wry(v) => {
+                if let Err(e) = v.evaluate_script(js) {
+                    log::warn!("evaluate_script: {e}");
+                }
+            }
+            Backend::Servo(s) => s.eval(js),
         }
     }
 
     /// Nimmt Screenshot und Seitenzustand auf; das Ergebnis kommt als
     /// [`EngineEvent::Captured`] zurück.
     pub fn capture(&self, with_images: bool) {
+        let view = match &self.backend {
+            Backend::Servo(s) => return s.capture(with_images),
+            Backend::Wry(v) => v,
+        };
         let (tx, ctx, id) = (self.events.clone(), self.repaint.clone(), self.id);
         let done = Box::new(move |cap: Capture| {
             let _ = tx.send((id, EngineEvent::Captured(Box::new(cap))));
             ctx.request_repaint();
         });
         #[cfg(windows)]
-        crate::snapshot_win::capture(&self.view, with_images, done);
+        crate::snapshot_win::capture(view, with_images, done);
         #[cfg(not(windows))]
         {
             let _ = with_images;
-            done(Capture { url: self.view.url().unwrap_or_default(), ..Capture::default() });
+            done(Capture { url: view.url().unwrap_or_default(), ..Capture::default() });
         }
     }
 
     /// Setzt Position und Größe in logischen Pixeln (relativ zum Fenster-Inhalt).
     pub fn set_bounds(&self, x: f32, y: f32, w: f32, h: f32) {
-        let r = Rect {
-            position: LogicalPosition::new(x as f64, y as f64).into(),
-            size: LogicalSize::new(w.max(0.0) as f64, h.max(0.0) as f64).into(),
-        };
-        if let Err(e) = self.view.set_bounds(r) {
-            log::warn!("set_bounds fehlgeschlagen: {e}");
+        match &self.backend {
+            Backend::Wry(v) => {
+                let r = Rect {
+                    position: LogicalPosition::new(x as f64, y as f64).into(),
+                    size: LogicalSize::new(w.max(0.0) as f64, h.max(0.0) as f64).into(),
+                };
+                if let Err(e) = v.set_bounds(r) {
+                    log::warn!("set_bounds fehlgeschlagen: {e}");
+                }
+            }
+            Backend::Servo(s) => s.set_bounds(x, y, w, h),
         }
     }
 
     pub fn set_visible(&self, visible: bool) {
-        let _ = self.view.set_visible(visible);
+        match &self.backend {
+            Backend::Wry(v) => drop(v.set_visible(visible)),
+            Backend::Servo(s) => s.set_visible(visible),
+        }
     }
 
     pub fn focus(&self) {
-        let _ = self.view.focus();
+        match &self.backend {
+            Backend::Wry(v) => drop(v.focus()),
+            Backend::Servo(s) => s.focus(),
+        }
     }
 
     /// Gibt den Tastaturfokus an das Lenny-Fenster (egui) zurück.
-    pub fn focus_shell(&self) {
-        let _ = self.view.focus_parent();
+    pub fn focus_shell(&self, parent: Option<Parent>) {
+        match &self.backend {
+            Backend::Wry(v) => drop(v.focus_parent()),
+            Backend::Servo(_) => {
+                if let Some(p) = parent {
+                    p.focus();
+                }
+            }
+        }
     }
 
     pub fn back(&self) {
-        let _ = self.view.evaluate_script("history.back()");
+        match &self.backend {
+            Backend::Wry(v) => drop(v.evaluate_script("history.back()")),
+            Backend::Servo(s) => s.back(),
+        }
     }
 
     pub fn forward(&self) {
-        let _ = self.view.evaluate_script("history.forward()");
+        match &self.backend {
+            Backend::Wry(v) => drop(v.evaluate_script("history.forward()")),
+            Backend::Servo(s) => s.forward(),
+        }
     }
 
     pub fn reload(&self) {
-        let _ = self.view.reload();
+        match &self.backend {
+            Backend::Wry(v) => drop(v.reload()),
+            Backend::Servo(s) => s.reload(),
+        }
     }
 
     pub fn clear_browsing_data(&self) -> Result<()> {
-        self.view
-            .clear_all_browsing_data()
-            .context("Browserdaten löschen")
+        match &self.backend {
+            Backend::Wry(v) => v.clear_all_browsing_data().context("Browserdaten löschen"),
+            Backend::Servo(s) => {
+                s.clear_browsing_data();
+                Ok(())
+            }
+        }
     }
 }
 

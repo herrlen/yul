@@ -15,13 +15,14 @@ use egui::{Color32, Key, Modifiers, RichText};
 use lenny_core::compiler::party::site_of_url;
 use lenny_core::compiler::{self, Compiler, FilterUpdate, ListStore};
 use lenny_core::cookies::{self, Cookie, CookieVault};
-use lenny_core::router::{self, EngineKind, Health, Route, Router};
+use lenny_core::router::{self, EngineKind, Fallback, Health, Route, Router};
 use lenny_core::snapshot::{self, LiveReason, MAX_LIVE, SnapshotFiles};
 use lenny_core::{HistoryEntry, Settings, Snapshot, Store, omnibox};
 use wry::WebContext;
 
 use crate::engine::{Capture, EngineEvent, Parent, Shared, ViewId, WebEngine};
 use crate::keys::{self, Action};
+use crate::servo_host::ServoHost;
 use crate::stack::{self, Stack, StackAction};
 
 const BAR_HEIGHT: f32 = 40.0;
@@ -141,6 +142,12 @@ pub struct Lenny {
     web_context: Option<Box<WebContext>>,
     /// Profil von Engine A (Platzhalter), erst bei Bedarf angelegt.
     web_context_a: Option<Box<WebContext>>,
+    /// Engine A: `lenny-servo.exe`, falls vorhanden; der Prozess startet beim ersten Bedarf.
+    servo_exe: Option<std::path::PathBuf>,
+    servo: Option<Rc<ServoHost>>,
+    /// WebView2-Platzhalter statt Servo (Debug-Schalter).
+    stand_in: bool,
+    servo_crashes: u32,
     parent: Option<Parent>,
     active: ViewId,
     next_view: ViewId,
@@ -256,10 +263,16 @@ impl Lenny {
             None => settings.start_url().unwrap_or_default().to_owned(),
         };
 
-        // Engine-Router: Engine A gibt es (noch) nur als Platzhalter, wenn eingeschaltet.
+        // Engine-Router: Engine A ist Servo (lenny-servo.exe neben Lenny) oder – per
+        // Debug-Schalter – der WebView2-Platzhalter. Ohne beides geht alles an Engine B.
         let stand_in = store.get_setting(K_STAND_IN).ok().flatten().as_deref() == Some("1");
+        let servo_exe = crate::servo_host::find_exe();
+        match &servo_exe {
+            Some(p) => log::info!("Engine A: Servo ({})", p.display()),
+            None => log::info!("Engine A: lenny-servo.exe nicht gefunden"),
+        }
         let extra_compat = std::fs::read_to_string(data_dir.join("compat.json")).ok();
-        let router = Router::new(stand_in, &store, extra_compat.as_deref());
+        let router = Router::new(stand_in || servo_exe.is_some(), &store, extra_compat.as_deref());
         // Cookie-Master-Store: Sitzungs-Cookies gelten nur für eine Sitzung.
         let _ = store.delete_session_cookies();
         let vault = match crate::keychain::cookie_key() {
@@ -286,6 +299,10 @@ impl Lenny {
             pages: Vec::new(),
             web_context: None,
             web_context_a: None,
+            servo_exe,
+            servo: None,
+            stand_in,
+            servo_crashes: 0,
             parent: None,
             active: 0,
             next_view: 1,
@@ -354,6 +371,12 @@ impl Lenny {
         }
     }
 
+    /// Tastaturfokus von der Seite zurück ins Lenny-Fenster.
+    fn focus_shell(&self) {
+        let parent = self.parent;
+        self.with_engine(|e| e.focus_shell(parent));
+    }
+
     fn engine_ready(&self) -> bool {
         !self.pages.is_empty()
     }
@@ -366,16 +389,27 @@ impl Lenny {
     fn create_view(&mut self, url: Option<&str>, visible: bool, kind: EngineKind, route: Route) -> anyhow::Result<ViewId> {
         let shared = self.shared();
         let parent = self.parent.ok_or_else(|| anyhow::anyhow!("kein Fenster"))?;
+        if kind == EngineKind::A && !self.stand_in {
+            let host = self.servo_host(parent)?;
+            let id = self.next_view;
+            let engine = WebEngine::new_servo(id, host, url, visible, &shared);
+            return Ok(self.push_page(engine, url, route));
+        }
         let context = match kind {
             EngineKind::B => self.web_context.as_mut().ok_or_else(|| anyhow::anyhow!("kein WebContext"))?,
-            // Bis Servo da ist: eigenes WebView2-Profil – getrennte Cookies wie bei einer
-            // echten zweiten Engine.
+            // Platzhalter: eigenes WebView2-Profil – getrennte Cookies wie bei einer echten
+            // zweiten Engine.
             EngineKind::A => self
                 .web_context_a
                 .get_or_insert_with(|| Box::new(WebContext::new(Some(self.data_dir.join("webview-a"))))),
         };
         let id = self.next_view;
         let engine = WebEngine::new(id, kind, &parent, context, url, visible, &shared)?;
+        Ok(self.push_page(engine, url, route))
+    }
+
+    fn push_page(&mut self, engine: WebEngine, url: Option<&str>, route: Route) -> ViewId {
+        let id = engine.id;
         self.next_view += 1;
         self.pages.push(Page {
             engine,
@@ -388,7 +422,54 @@ impl Lenny {
             route,
             health_at: None,
         });
-        Ok(id)
+        id
+    }
+
+    /// Der laufende Servo-Prozess; startet ihn bei Bedarf (neu).
+    fn servo_host(&mut self, parent: Parent) -> anyhow::Result<Rc<ServoHost>> {
+        if let Some(h) = self.servo.as_ref().filter(|h| h.alive()) {
+            return Ok(h.clone());
+        }
+        let exe = self.servo_exe.clone().ok_or_else(|| anyhow::anyhow!("lenny-servo.exe fehlt"))?;
+        let hwnd = parent.hwnd().ok_or_else(|| anyhow::anyhow!("kein Fenster-Handle"))?;
+        // Dieselben Seiten-Skripte wie in WebView2, dazu das Consent-Ablehnen (dort über den
+        // Compiler eingehängt).
+        let mut scripts = crate::engine::PAGE_SCRIPTS.to_vec();
+        scripts.push(compiler::CONSENT_JS);
+        let host = ServoHost::spawn(
+            &exe,
+            hwnd,
+            &self.data_dir.join("servo"),
+            self.events_tx.clone(),
+            self.egui_ctx.clone(),
+            &scripts,
+        )?;
+        self.servo = Some(host.clone());
+        Ok(host)
+    }
+
+    /// Servo ist abgestürzt: betroffene Seiten verlieren ihre Ansicht, die sichtbare wechselt
+    /// zu Engine B (wie bei der Heuristik, mit Lerneintrag).
+    fn on_servo_crashed(&mut self, view: ViewId, reason: &str) {
+        self.servo_crashes += 1;
+        log::error!("Servo abgestürzt [{view}]: {reason}");
+        let host_dead = view == crate::servo_host::HOST_VIEW;
+        if host_dead {
+            self.servo = None;
+        }
+        let Some(p) = self.active_page() else { return };
+        let hit = p.engine.is_servo() && (host_dead || p.engine.id == view);
+        if !hit {
+            return;
+        }
+        let url = p.url.clone();
+        if is_web(&url)
+            && let Err(e) = self.router.learn(&self.store, &url, EngineKind::B)
+        {
+            log::warn!("Lernliste: {e:#}");
+        }
+        self.pending_go = None;
+        self.leave_then(Then::Switch(EngineKind::B, Route::Fallback(Fallback::Crash)));
     }
 
     fn close_page(&mut self, view: ViewId) {
@@ -409,7 +490,7 @@ impl Lenny {
         if let Some(old) = self.active_page() {
             // Fokus vorher abgeben: Windows gibt ihn sonst beim nächsten Aktivieren des Fensters
             // an die unsichtbare WebView zurück, und Tastatureingaben verschwinden dort.
-            old.engine.focus_shell();
+            old.engine.focus_shell(self.parent);
             old.engine.set_visible(false);
         }
         self.active = view;
@@ -530,6 +611,12 @@ impl Lenny {
                 EngineEvent::Captured(cap) => self.on_captured(view, *cap),
                 EngineEvent::Health(json) => self.on_health(view, &json),
                 EngineEvent::Cookies(list) => self.on_cookies(view, list),
+                EngineEvent::Ipc(msg) => {
+                    if let Some(p) = self.page(view) {
+                        p.engine.on_ipc(&msg);
+                    }
+                }
+                EngineEvent::Crashed(reason) => self.on_servo_crashed(view, &reason),
             }
         }
     }
@@ -746,14 +833,17 @@ impl Lenny {
     /// Startet eine Navigation. Wechselt sie die Engine, werden zuerst die Cookies der
     /// bisherigen Engine gelesen und in den Master-Store geschrieben (Sitzung bleibt erhalten).
     fn go(&mut self, go: Go) {
+        // Ein abgestürztes Servo kann keine Cookies mehr liefern – dann gilt nur der Master-Store.
+        let servo_dead = self.servo.as_ref().is_none_or(|h| !h.alive());
         let source = self
             .active_page()
             .filter(|p| p.engine.kind != go.kind && is_web(&p.url))
+            .filter(|p| !(p.engine.is_servo() && servo_dead))
             .map(|p| p.engine.id);
         match source {
             Some(src) => {
                 if let Some(p) = self.page(src) {
-                    p.engine.read_cookies();
+                    p.engine.read_cookies(&go.url);
                 }
                 self.loading = true;
                 self.pending_go = Some(PendingGo { go, source: src });
@@ -1022,7 +1112,7 @@ impl Lenny {
 
     fn show_stack(&mut self) {
         self.overlay = Overlay::Stack(Box::new(Stack::new(&self.store, self.current)));
-        self.with_engine(WebEngine::focus_shell);
+        self.focus_shell();
     }
 
     /// Regelmäßiges: Snapshot der sichtbaren Seite auffrischen, Live-Seiten prüfen,
@@ -1180,7 +1270,7 @@ impl Lenny {
             Action::Reload => self.with_engine(WebEngine::reload),
         }
         if !matches!(self.overlay, Overlay::None) {
-            self.with_engine(WebEngine::focus_shell);
+            self.focus_shell();
         }
     }
 
@@ -1192,7 +1282,7 @@ impl Lenny {
     }
 
     fn begin_editing(&mut self) {
-        self.with_engine(WebEngine::focus_shell);
+        self.focus_shell();
         self.editing = true;
         self.select_all_pending = true;
         self.suggestions.clear();
@@ -1656,13 +1746,16 @@ impl Lenny {
                         log::error!("Browserdaten {}: {e:#}", kind.letter());
                     }
                 }
-                // Profil von Engine A ist gerade nicht geöffnet: Ordner einfach entfernen.
+                // Profile von Engine A sind gerade nicht geöffnet: Ordner einfach entfernen
+                // (ein Servo-Prozess ohne Ansicht wird vorher beendet).
                 None if kind == EngineKind::A && self.web_context_a.is_none() => {
-                    let dir = self.data_dir.join("webview-a");
-                    if dir.exists()
-                        && let Err(e) = std::fs::remove_dir_all(&dir)
-                    {
-                        log::warn!("{} löschen: {e}", dir.display());
+                    self.servo = None;
+                    for dir in [self.data_dir.join("webview-a"), self.data_dir.join("servo")] {
+                        if dir.exists()
+                            && let Err(e) = std::fs::remove_dir_all(&dir)
+                        {
+                            log::warn!("{} löschen: {e}", dir.display());
+                        }
                     }
                 }
                 None => log::warn!("Engine {}: keine WebView offen, Daten bleiben bis zum nächsten Mal", kind.letter()),
@@ -1778,16 +1871,23 @@ impl Lenny {
         }
         ui.add_space(16.0);
         ui.strong("Engine A");
-        let mut stand_in = self.router.a_available();
+        let servo = match (&self.servo_exe, &self.servo) {
+            (None, _) => "lenny-servo.exe nicht gefunden – ohne Platzhalter geht alles an Engine B".to_owned(),
+            (Some(_), Some(h)) if h.alive() => "Servo läuft".to_owned(),
+            (Some(_), _) => "Servo bereit (startet beim ersten Bedarf)".to_owned(),
+        };
+        ui.label(format!("{servo}; Abstürze in dieser Sitzung: {}", self.servo_crashes));
+        let mut stand_in = self.stand_in;
         if ui
             .checkbox(&mut stand_in, "Platzhalter: isolierte WebView2 mit eigenem Profil statt Servo")
             .on_hover_text(
-                "Bis Servo gebaut werden kann: Engine A ist eine zweite WebView2 mit getrennten Cookies.\n\
-                 Damit lassen sich Router, Strg+E und der Cookie-Sync schon jetzt echt testen.",
+                "Engine A ist dann eine zweite WebView2 mit getrennten Cookies – zum Testen von Router,\n\
+                 Strg+E und Cookie-Sync ohne Servo. Gilt für neu geöffnete Seiten.",
             )
             .changed()
         {
-            self.router.set_a_available(stand_in);
+            self.stand_in = stand_in;
+            self.router.set_a_available(stand_in || self.servo_exe.is_some());
             let _ = self.store.set_setting(K_STAND_IN, if stand_in { "1" } else { "0" });
         }
         ui.add_space(12.0);

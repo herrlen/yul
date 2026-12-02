@@ -18,6 +18,19 @@ $loader = 'mkdir -p /src/dist && L=$(ls -d /usr/local/cargo/registry/src/*/webvi
 if ($Task -in 'debug', 'release') {
   Get-Process lenny, lenny-debug -ErrorAction SilentlyContinue |
     Where-Object { $_.Path -like "$root\dist\*" } | Stop-Process -Force
+  # Bleibt eine beendete Instanz als „Zombie“ hängen (z. B. hält der Virenscanner sie fest),
+  # ist die exe weiter gesperrt. Umbenennen geht trotzdem – alte Kopien später aufräumen.
+  $old = Join-Path $root 'dist\old'
+  Get-ChildItem $old -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+  foreach ($name in 'lenny.exe', 'lenny-debug.exe') {
+    $f = Join-Path $root "dist\$name"
+    if (-not (Test-Path $f)) { continue }
+    try { [IO.File]::Open($f, 'Open', 'ReadWrite', 'None').Dispose() }
+    catch {
+      New-Item -ItemType Directory -Force $old | Out-Null
+      Move-Item $f (Join-Path $old "$([DateTime]::Now.Ticks)-$name")
+    }
+  }
 }
 $cmd = switch ($Task) {
   'test'    { 'cargo test -p lenny-core' }

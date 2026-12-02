@@ -2,7 +2,7 @@
 
 Der schnellste und einfachste Browser. Spezifikation: [SPEC.md](SPEC.md).
 
-## Stand: Phase 3 abgeschlossen, Phase 4 ohne Servo (Router + Cookie-Master-Store)
+## Stand: Phase 4 – Servo als Engine A, Router, Cookie-Master-Store
 
 ### Phase 1: Shell
 - Fenster (winit/eframe) mit egui-Leiste auf wgpu (unter Windows DX12)
@@ -34,8 +34,13 @@ Der schnellste und einfachste Browser. Spezifikation: [SPEC.md](SPEC.md).
 - **Start:** Die zuletzt angezeigte Seite kommt mit Screenshot zurück, noch bevor die WebView bereit ist.
 - **Altern:** Geparkte Seiten, die 7 Tage nicht angesehen wurden, verschwinden aus dem Stapel (der Verlauf bleibt). „Stapel leeren“ steht in den Einstellungen.
 
-### Phase 4 (Teil 1): Engine-Router und Cookie-Master-Store
-Servo selbst fehlt noch: Es lässt sich nur mit MSVC bauen, und dafür reicht der Platz auf C: im Moment nicht. Alles um Servo herum ist fertig und läuft mit einem **Platzhalter für Engine A**, einer zweiten WebView2 mit eigenem, getrenntem Profil (`data\webview-a`). Einschalten lässt er sich im Debug-Panel. Ohne Platzhalter läuft alles wie bisher in Engine B.
+### Phase 4: Servo als Engine A, Engine-Router und Cookie-Master-Store
+- **Servo läuft in einem eigenen Prozess** (`dist\servo\lenny-servo.exe`, Quellcode in `servo-host/`). Jede A-Seite ist dort ein Kindfenster des Lenny-Fensters; Maus und Tastatur gehen direkt an Servo. Lenny und der Prozess sprechen über stdin/stdout (eine JSON-Nachricht pro Zeile).
+  - Warum nicht im selben Prozess: Servo ist groß und jung. Ein Absturz reißt so nur Engine A mit, Lenny bleibt stehen und lädt die Seite in Engine B. Außerdem baut Lenny selbst weiter per Docker; nur der Servo-Teil braucht MSVC.
+  - Lennys Seiten-Skripte (Kürzel, kosmetische Filter, Snapshot-Zustand, Health) laufen unverändert auch in Servo. `window.ipc.postMessage` wird dort über die Konsole nachgebildet.
+  - Snapshots, Cookie-Lesen/-Setzen, Vor/Zurück, Neu laden und Popups (`window.open` → neuer Stapel-Eintrag) gehen in beiden Engines.
+  - Servo-Profil (Cookies) in `data\servo`.
+- **Ohne `lenny-servo.exe`** geht alles an Engine B. Zum Testen ohne Servo gibt es im Debug-Panel weiterhin den **Platzhalter**: eine zweite WebView2 mit eigenem Profil (`data\webview-a`).
 - **Router** (`crates/core/src/router`):
   1. Lernliste
   2. Kompat-Liste (`compat.json`: Google Docs, Office, Streaming mit DRM, Banken u. a.; eine `compat.json` im Datenordner ergänzt sie)
@@ -54,12 +59,11 @@ Servo selbst fehlt noch: Es lässt sich nur mit MSVC bauen, und dafür reicht de
   - Die Werte liegen AES-256-GCM-verschlüsselt in SQLite, Name/Domain/Pfad als zusätzliche Authentifizierung.
   - Der Schlüssel steht in der Windows-Anmeldeinformationsverwaltung (`Lenny/cookie-master-key`).
   - Sitzungs-Cookies werden beim Start verworfen.
-- **Getestet** mit dem Platzhalter:
-  - Ein Cookie, das in A gesetzt wurde, kommt nach `Strg+E` in B beim Server an.
-  - Ein in B gelöschtes Cookie ist nach dem Zurückwechseln auch in A weg.
-  - Eine leere Seite wechselt nach 1,5 s automatisch nach B.
-  - `netflix.com` landet direkt in B.
-- Debug-Panel: aktive Engine und Grund, Engine-Wechsel, letzter Cookie-Sync (gelesen/gesetzt/gelöscht), Größe des Master-Stores, Router-Listen.
+- **Absturz von Servo:** Lenny merkt es am geschlossenen Prozess, lädt die sichtbare Seite sofort in B (Schild orange, „Engine A abgestürzt“) und merkt sich die Domain. Die nächste A-Seite startet Servo neu.
+- **Getestet:**
+  - Mit Servo: Ein Cookie, das eine Seite in Servo setzt, kommt nach `Strg+E` in WebView2 beim Server an, und zurück in Servo ebenso. Health-Check und Snapshot (ca. 20 ms) laufen in Servo. Servo-Prozess hart beendet → Seite steht innerhalb einer Sekunde in B.
+  - Mit dem Platzhalter: In B gelöschte Cookies sind nach dem Zurückwechseln auch in A weg; eine leere Seite wechselt nach 1,5 s automatisch nach B; `netflix.com` landet direkt in B.
+- Debug-Panel: aktive Engine und Grund, Engine-Wechsel, letzter Cookie-Sync (gelesen/gesetzt/gelöscht), Größe des Master-Stores, Router-Listen, Servo-Status und Abstürze.
 
 | Kürzel | Funktion |
 |---|---|
@@ -86,6 +90,16 @@ Es ist kein lokales Rust nötig. Gebaut wird im Docker-Container (Linux) mit Cro
 
 Cargo-Registry und `target/` liegen in den Docker-Volumes `lenny-cargo` und `lenny-target`, nicht im OneDrive-Ordner.
 
+### Engine A (Servo)
+
+Servo braucht MSVC und viel Platz, deshalb liegt alles dafür auf `D:\lenny` (externe Platte): Servo-Quellcode (`D:\lenny\servo`), Rust (`D:\lenny\rustup`, `D:\lenny\cargo`), Build-Ausgabe. Auf C: liegen nur Visual Studio Build Tools 2022 (C++, ATL, Windows-SDK), LLVM, CMake und Ninja.
+
+```powershell
+.\servo-host\build.ps1   # baut lenny-servo.exe im Servo-Workspace  ->  dist\servo\ (exe + DLLs, ca. 300 MB)
+```
+
+Das Skript hängt `servo-host/` per Junction als `ports\lenny-host` in den Servo-Workspace (und trägt es dort in `members` ein), damit die schon gebauten Servo-Teile wiederverwendet werden. Erster Servo-Build ca. 13 min, danach Sekunden. Die Umgebung für Servo-Builds setzt `D:\lenny\servo-env.ps1` (nur für die jeweilige Sitzung). `$env:LENNY_SERVO` kann auf eine andere `lenny-servo.exe` zeigen.
+
 ## Aufbau
 
 ```
@@ -101,13 +115,16 @@ crates/core            lenny-core (ohne GUI, im Container getestet)
     consent.js, cosmetic.js, lenny.txt
 crates/app             lenny: eframe/egui-Shell
   app.rs               Shell: Einträge, Parken/Wiederherstellen, Live-Seiten, Overlays
-  engine.rs            Engine B (wry): eine WebView je Kennung, IPC
+  engine.rs            Eine Ansicht je Kennung: wry (Engine B / Platzhalter) oder Servo, IPC
+  servo_host.rs        Engine A: Servo-Prozess starten, Befehle senden, Antworten übersetzen
   stack.rs             Stapel-Ansicht, WebP-Dekodierung
   compiler_win.rs      WebView2-Anbindung des Compilers
   snapshot_win.rs      WebView2: Screenshot (WebP) + Seitenzustand
   cookies_win.rs       WebView2: Cookies lesen/setzen/löschen
   keychain.rs          Schlüssel in der Windows-Anmeldeinformationsverwaltung
 docker/                Build-Image (rust + mingw-w64)
+servo-host/            lenny-servo.exe: Servo-Einbettung (winit-Kindfenster, stdin/stdout-Protokoll),
+                       wird im Servo-Workspace gebaut (MSVC); keyutils.rs stammt aus servoshell (MPL-2.0)
 ```
 
 ## Messwerte (Release, Windows 11)
@@ -143,7 +160,12 @@ docker/                Build-Image (rust + mingw-w64)
   - Kosmetische Regeln und Banner-Meldungen gelten nur im Hauptframe; das Ablehnen selbst funktioniert auch in iframes (Sourcepoint).
   - macOS (`WKContentRuleList`) ist noch nicht umgesetzt; nur Windows ist gebaut und getestet.
 - Zwei Engines:
-  - Servo fehlt noch (siehe oben); Engine A ist bis dahin ein WebView2-Platzhalter. Abstürze von Engine A erkennt die Heuristik deshalb noch nicht.
+  - Servo hat noch **keinen Seiten-Compiler**: Netzwerk-Filter und Skript-Budget greifen nur in Engine B (kosmetische Filter und Consent-Ablehnen laufen in beiden). Nächster Schritt: Request-Interception über Servos `load_web_resource`.
+  - Servo: kein Audio-Erkennen für „live bleiben“, keine Ladefortschritts-Details, Kontextmenü/Dialoge (alert, Dateiauswahl) noch nicht angebunden, keine Zwischenablage-Kürzel geprüft, Eingabemethoden (IME) fehlen.
+  - Servo liefert Cookies nur pro URL (nicht „alle“). Gelesen werden die für Startseite und Ziel-URL der Domain; Cookies mit engerem Pfad können beim Wechsel fehlen. Ob ein Cookie für Subdomains gilt, verrät Servo nicht – es wird als Host-Cookie übertragen.
+  - Servo verbindet sich bei manchen Seiten nicht, wenn sie per IPv6 erreichbar sind (example.org: Zeitüberschreitung, obwohl Windows IPv6 kann). Die Heuristik erkennt die leere Seite und wechselt nach B.
+  - Servo-Screenshots sind verlustfreie WebP (größer als die von WebView2).
+  - `lenny-servo.exe` mit DLLs ist ca. 300 MB groß; Servo braucht ca. 140 MB RAM zusätzlich.
   - Synchronisiert werden nur Cookies der Ziel-Domain (eTLD+1). Logins, die über eine fremde Domain laufen (z. B. ein separater Login-Dienst), brauchen deren Cookies mit. localStorage und IndexedDB werden nicht übertragen (wie in der Spec).
   - Der automatische Wechsel setzt die ganze Domain auf die Lernliste, nicht nur die eine Seite. Leeren lässt sie sich in den Einstellungen.
   - Live geparkte Seiten bleiben in ihrer Engine; „Cookies & Website-Daten löschen“ erwischt das Profil von Engine A nur, wenn gerade eine A-Seite offen ist oder es nie geöffnet wurde.

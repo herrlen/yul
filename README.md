@@ -1,0 +1,150 @@
+# Lenny
+
+Der schnellste und einfachste Browser. Spezifikation: [SPEC.md](SPEC.md).
+
+## Stand: Phase 3 abgeschlossen, Phase 4 ohne Servo (Router + Cookie-Master-Store)
+
+### Phase 1: Shell
+- Fenster (winit/eframe) mit egui-Leiste auf wgpu (unter Windows DX12)
+- Omnibox: URL, Suche oder `?`-Frage (ohne KI wird die Frage als Suche ausgeführt), Vorschläge aus dem Verlauf (↑/↓, Enter)
+- Engine B: System-WebView über `wry` (WebView2), als Kindfenster eingebettet
+- SQLite (`rusqlite`, gebündelt): Verlauf, Einstellungen, Ausnahmen in `%LOCALAPPDATA%\Lenny\data\lenny.db`
+- Einstellungen (`Strg+,`), Debug-Panel (`Strg+Shift+D`)
+
+### Phase 2: Seiten-Compiler
+- **Stufe 1 – Netzwerk-Filter:** EasyList, EasyPrivacy, EasyList Cookie List (Nachfolger von Fanboy Cookie Monster), EasyList Germany und eine eigene Lenny-Liste. Die Listen werden zur Laufzeit geladen, mit `adblock` (Brave) kompiliert und als Engine-Cache gespeichert (ca. 168.000 Regeln: Kompilieren ca. 120 ms, Laden aus dem Cache ca. 5 ms). Aktualisierung 1× täglich im Hintergrund oder per Knopf in den Einstellungen. Unter Windows greift `WebResourceRequested` für alle Requests, auch aus iframes und Workern. Die Seite selbst wird nie blockiert.
+- **Kosmetische Filter:** Seitenspezifische und generische Ausblende-Regeln (`##`). Ein Skript meldet die Klassen und IDs der Seite, Lenny antwortet mit passendem CSS.
+- **Stufe 2 – Consent-Banner:** Erkennt OneTrust, Cookiebot, Usercentrics (v2/v3), Didomi, consentmanager, Sourcepoint, Borlabs, Klaro, CookieYes, Complianz, iubenda und CookieFirst und klickt **nur „Ablehnen“**. Zugestimmt wird nie. Gibt es keine Ablehnen-Option („Pay or OK“), tut Lenny nichts.
+- **Stufe 3 – Skript-Budget:** max. 500 KB Drittanbieter-JS pro Seite (einstellbar). Darüber werden weitere Drittanbieter-Skripte blockiert. Erstanbieter-Skripte nie, auch nicht die eigenen CDNs des Betreibers (z. B. `chefkoch-cdn.de` für `chefkoch.de`).
+- **Schild in der Leiste** („Filter 12“): Blockiert-Zähler, Details per Tooltip. **Klick = „Diese Seite vollständig laden“** für die ganze Domain (Filter, Kosmetik, Consent und Budget aus), die Seite wird neu geladen. Ausnahmen lassen sich in den Einstellungen verwalten.
+- **Debug-Panel:** Requests, Drittanbieter, blockiert (Filter/Budget), eingesparte KB (geschätzt), geladenes Drittanbieter-JS, Kosmetik-Regeln, abgelehnte Banner – je Seite und Sitzung.
+
+### Phase 3: Snapshots statt Tabs
+- **Parken:** Wer über die Omnibox, ein Popup oder den Stapel woanders hingeht, parkt die aktuelle Seite. Ein Eintrag im Stapel entspricht einem „Tab“; Link-Klicks innerhalb einer Seite bleiben im selben Eintrag. Es gibt kein „Tab schließen“.
+- **Ein Snapshot speichert:** URL, Titel, Favicon-Adresse, Scroll-Position, Formularfelder und Engine (B) in SQLite, dazu den Viewport als WebP und ein Vorschaubild (`%LOCALAPPDATA%\Lenny\data\snapshots`). Die Bilder liefert WebView2 direkt als WebP (DevTools `Page.captureScreenshot`).
+- **Formularfelder:** Gesichert werden nur Felder, die der Nutzer selbst bearbeitet hat. Passwort-, Kreditkarten- und Einmalcode-Felder werden nie gesichert. Was die Seite selbst per Skript setzt (z. B. Einstellungs-Schalter), wird weder gesichert noch überschrieben.
+- **Stapel (`Strg+K` oder Knopf „Stapel“):** Raster aller geparkten Seiten mit Vorschaubild, Titel, Domain und Alter. Tippen filtert nach Titel/Adresse, Pfeiltasten + Enter öffnen. Der Stapel öffnet sofort; die Seite bleibt nur noch ca. 150 ms sichtbar, bis ihr Screenshot fertig ist.
+- **Wiederherstellen:**
+  1. Der Screenshot erscheint sofort.
+  2. Die Seite lädt verdeckt neu, Scroll-Position und Formulare werden zurückgeschrieben.
+  3. Danach wird auf die Live-Seite umgeschaltet.
+  
+  Gibt man eine geparkte Adresse erneut in die Omnibox ein, wird der Eintrag zurückgeholt statt doppelt angelegt.
+- **Live bleiben:** max. 3 Seiten. Gemeint sind Seiten mit Audio/Video mit Ton (WebView2 `IsDocumentPlayingAudio`, erfasst auch iframes), offenen WebSockets oder ungespeicherten Eingaben (`beforeunload` plus echte Eingabe). Sie behalten ihre WebView unsichtbar im Hintergrund, und das Zurückholen ist ein reines Umschalten. Alle 60 s wird geprüft, ob sie noch live sein müssen; sonst wird ihre WebView beendet. Jede WebView hat ihren eigenen Seitenkontext im Seiten-Compiler.
+- **Start:** Die zuletzt angezeigte Seite kommt mit Screenshot zurück, noch bevor die WebView bereit ist.
+- **Altern:** Geparkte Seiten, die 7 Tage nicht angesehen wurden, verschwinden aus dem Stapel (der Verlauf bleibt). „Stapel leeren“ steht in den Einstellungen.
+
+### Phase 4 (Teil 1): Engine-Router und Cookie-Master-Store
+Servo selbst fehlt noch: Es lässt sich nur mit MSVC bauen, und dafür reicht der Platz auf C: im Moment nicht. Alles um Servo herum ist fertig und läuft mit einem **Platzhalter für Engine A**, einer zweiten WebView2 mit eigenem, getrenntem Profil (`data\webview-a`). Einschalten lässt er sich im Debug-Panel. Ohne Platzhalter läuft alles wie bisher in Engine B.
+- **Router** (`crates/core/src/router`):
+  1. Lernliste
+  2. Kompat-Liste (`compat.json`: Google Docs, Office, Streaming mit DRM, Banken u. a.; eine `compat.json` im Datenordner ergänzt sie)
+  3. Standard Engine A
+
+  Die Lernliste steht bewusst vor der Kompat-Liste, damit eine bewusste Wahl mit `Strg+E` auch auf Kompat-Domains gilt.
+- **Heuristik nach dem Laden in A (1,5 s):** Wechsel auf B, wenn
+  - die Seite leer bleibt (Body < 50 px ohne Text/Medien),
+  - mindestens 5 unbehandelte Skriptfehler auftreten, oder
+  - die Seite DRM (EME) oder WebAuthn anfragt.
+
+  Der Wechsel geschieht automatisch, die Domain kommt auf die Lernliste, und das Schild in der Leiste wird orange.
+- **`Strg+E` oder Klick auf das Schild A/B:** Die Seite wird in der anderen Engine neu geladen, mit Screenshot-Überblendung, Scroll-Position und Formularen. Die Wahl wird für die Domain gemerkt.
+- **Cookie-Master-Store:** Vor jedem Engine-Wechsel (Strg+E, Heuristik, oder eine Navigation, die in der anderen Engine landet) liest Lenny alle Cookies der Ziel-Domain aus der bisherigen Engine (`ICoreWebView2CookieManager`), legt sie im Master-Store ab und setzt sie in der Ziel-Engine, bevor die Seite lädt.
+  - Gelöschte Cookies (Abmelden) werden in der Ziel-Engine ebenfalls gelöscht.
+  - Die Werte liegen AES-256-GCM-verschlüsselt in SQLite, Name/Domain/Pfad als zusätzliche Authentifizierung.
+  - Der Schlüssel steht in der Windows-Anmeldeinformationsverwaltung (`Lenny/cookie-master-key`).
+  - Sitzungs-Cookies werden beim Start verworfen.
+- **Getestet** mit dem Platzhalter:
+  - Ein Cookie, das in A gesetzt wurde, kommt nach `Strg+E` in B beim Server an.
+  - Ein in B gelöschtes Cookie ist nach dem Zurückwechseln auch in A weg.
+  - Eine leere Seite wechselt nach 1,5 s automatisch nach B.
+  - `netflix.com` landet direkt in B.
+- Debug-Panel: aktive Engine und Grund, Engine-Wechsel, letzter Cookie-Sync (gelesen/gesetzt/gelöscht), Größe des Master-Stores, Router-Listen.
+
+| Kürzel | Funktion |
+|---|---|
+| `Strg+L` / `F6` / einfach tippen beim Start | Omnibox |
+| `Strg+K` | Stapel |
+| `Strg+,` | Einstellungen |
+| `Strg+Shift+D` | Debug-Panel |
+| `Alt+←/→`, `F5` / `Strg+R` | Zurück / Vor / Neu laden |
+| `Strg+E` (oder Klick auf A/B) | Engine wechseln (nur mit Engine A, sonst Hinweis) |
+| `Strg+J` | Platzhalter für Phase 6 |
+
+## Bauen
+
+Es ist kein lokales Rust nötig. Gebaut wird im Docker-Container (Linux) mit Cross-Compile nach `x86_64-pc-windows-gnu`.
+
+```powershell
+.\build.ps1           # Tests + Release  ->  dist\lenny.exe (+ WebView2Loader.dll)
+.\build.ps1 debug     # Debug-Build mit Konsole  ->  dist\lenny-debug.exe
+.\build.ps1 test      # nur Tests von lenny-core
+.\build.ps1 check     # clippy (-D warnings) für das Windows-Ziel
+```
+
+`dist\WebView2Loader.dll` muss neben der exe liegen. Debug-Logs: `$env:RUST_LOG="lenny=debug"; .\dist\lenny-debug.exe`. Jede Filter-Entscheidung einzeln: `RUST_LOG=lenny_requests=debug`. Mit `$env:LENNY_DATA_DIR="C:\irgendwo"` läuft Lenny mit einem eigenen Profil, z. B. für Tests neben dem normalen.
+
+Cargo-Registry und `target/` liegen in den Docker-Volumes `lenny-cargo` und `lenny-target`, nicht im OneDrive-Ordner.
+
+## Aufbau
+
+```
+crates/core            lenny-core (ohne GUI, im Container getestet)
+  omnibox.rs           URL / Suche / Frage
+  store.rs, settings.rs  SQLite (Verlauf, Einstellungen, Ausnahmen, Snapshots)
+  snapshot.rs/.js      Snapshots: Seitenzustand, Live-Regeln, Bilddateien, Altern
+  router/              Engine-Router: Kompat-Liste, Lernliste, Heuristik (health.js)
+  cookies.rs           Cookie-Master-Store (AES-256-GCM)
+  compiler/            Seiten-Compiler: Entscheidungen, Budget, Statistik, Kosmetik (je WebView)
+    lists.rs           Filterlisten: Download, Kompilieren, Cache, Update-Thread
+    party.rs           Erst-/Drittanbieter (eTLD+1), eigene CDNs
+    consent.js, cosmetic.js, lenny.txt
+crates/app             lenny: eframe/egui-Shell
+  app.rs               Shell: Einträge, Parken/Wiederherstellen, Live-Seiten, Overlays
+  engine.rs            Engine B (wry): eine WebView je Kennung, IPC
+  stack.rs             Stapel-Ansicht, WebP-Dekodierung
+  compiler_win.rs      WebView2-Anbindung des Compilers
+  snapshot_win.rs      WebView2: Screenshot (WebP) + Seitenzustand
+  cookies_win.rs       WebView2: Cookies lesen/setzen/löschen
+  keychain.rs          Schlüssel in der Windows-Anmeldeinformationsverwaltung
+docker/                Build-Image (rust + mingw-w64)
+```
+
+## Messwerte (Release, Windows 11)
+
+| Metrik | Ziel | Gemessen |
+|---|---|---|
+| Kaltstart bis Omnibox bereit | < 400 ms | ca. 355–370 ms |
+| Kaltstart bis Snapshot der letzten Seite sichtbar | – | ca. 425–440 ms |
+| Engine B bereit | – | ca. 680–760 ms (startet bewusst nach dem ersten Frame und wartet kurz auf den Filter-Cache) |
+| Snapshot wiederherstellen (sichtbar) | < 50 ms | **13–36 ms** (13 ms bei Live-Seiten = nur Umschalten) |
+| Snapshot aufnehmen (Screenshot + Zustand) | – | ca. 125–190 ms, läuft schon beim Öffnen der Omnibox an |
+| RAM im Leerlauf (lenny.exe) | < 120 MB | ca. 210 MB, **über dem Ziel** (WebView2-Prozesse kommen extra) |
+| Blockierte Drittanbieter-Requests | > 40 % | **ca. 7–13 %** auf 15 großen deutschen Seiten, 62 % auf einer Seite mit normalem Cookie-Banner (siehe unten) |
+
+**Warum das 40-%-Ziel auf deutschen Top-Seiten verfehlt wird:** Die meisten großen deutschen Seiten (bild, spiegel, t-online, chip, chefkoch …) laden Werbe-Tracker erst *nach* einer Zustimmung. Lenny stimmt nie zu, und die Cookie-Liste blockiert die Consent-Skripte meist ganz. Deshalb tauchen die Tracker gar nicht erst als Requests auf. Was übrig bleibt, sind überwiegend CDNs desselben Betreibers (`img.chefkoch-cdn.de`, `a.bildstatic.de`), die per eTLD+1-Definition als Drittanbieter zählen, aber nicht blockiert werden sollen. Die Quote misst also eher „wie viel Drittanbieter-Traffic übrig bleibt“ als die Filterqualität. Blockiert werden u. a. googlesyndication, criteo, googletagmanager, bugsnag. Die Messgröße sollte bei Gelegenheit präzisiert werden (z. B. „Tracker-Requests“ statt aller Drittanbieter).
+
+## Bekannte Einschränkungen
+
+- Popups/`window.open` öffnen einen neuen Stapel-Eintrag (keine Tabs); Logins, die `window.opener` brauchen, können scheitern.
+- Snapshots:
+  - Keine echte Überblendung: Die WebView ist ein natives Kindfenster über egui, daher wird hart vom Screenshot auf die Seite umgeschaltet.
+  - Die Scroll-Position wird als Pixelwert zurückgeschrieben. Ändert sich der Inhalt darüber (Banner, nachgeladene Elemente), landet man leicht versetzt (gesehen bei Wikipedia mit Spendenbanner).
+  - Der JS-Zustand einer Seite lässt sich nicht einfrieren (wie in der Spec), und der Vor/Zurück-Verlauf eines Eintrags geht beim Parken verloren.
+  - Der Snapshot der sichtbaren Seite wird beim Verlassen, beim Öffnen der Omnibox/des Stapels und alle 30 s aufgefrischt. Beim Beenden kann er bis zu 30 s alt sein.
+  - Live wegen `beforeunload` nur, wenn der Nutzer auch etwas eingegeben hat. Viele Seiten hängen `beforeunload` nur für Statistik an und würden sonst die 3 Live-Plätze belegen.
+  - Das Favicon wird als Adresse gespeichert, aber noch nicht angezeigt. Die Stapel-Suche filtert Titel und Adresse; Volltext/natürliche Sprache kommt in Phase 6.
+- Overlays (Einstellungen, Debug) blenden die WebView aus, weil das native Kindfenster immer über egui liegt.
+- Seiten-Compiler:
+  - Eingesparte KB sind **geschätzt** (blockierte Ressourcen werden nie geladen).
+  - Das Budget zählt `Content-Length` (komprimierte Größe). Skripte, die parallel angefragt werden, bevor das Budget erreicht ist, laufen noch durch.
+  - Keine prozeduralen Kosmetik-Filter und keine Scriptlets (uBO-Syntax).
+  - „Diese Seite vollständig laden“ liegt auf dem Schild in der Leiste statt im Kontextmenü der Seite.
+  - Kosmetische Regeln und Banner-Meldungen gelten nur im Hauptframe; das Ablehnen selbst funktioniert auch in iframes (Sourcepoint).
+  - macOS (`WKContentRuleList`) ist noch nicht umgesetzt; nur Windows ist gebaut und getestet.
+- Zwei Engines:
+  - Servo fehlt noch (siehe oben); Engine A ist bis dahin ein WebView2-Platzhalter. Abstürze von Engine A erkennt die Heuristik deshalb noch nicht.
+  - Synchronisiert werden nur Cookies der Ziel-Domain (eTLD+1). Logins, die über eine fremde Domain laufen (z. B. ein separater Login-Dienst), brauchen deren Cookies mit. localStorage und IndexedDB werden nicht übertragen (wie in der Spec).
+  - Der automatische Wechsel setzt die ganze Domain auf die Lernliste, nicht nur die eine Seite. Leeren lässt sie sich in den Einstellungen.
+  - Live geparkte Seiten bleiben in ihrer Engine; „Cookies & Website-Daten löschen“ erwischt das Profil von Engine A nur, wenn gerade eine A-Seite offen ist oder es nie geöffnet wurde.
+- Nur Windows getestet.

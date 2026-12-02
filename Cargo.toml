@@ -1,0 +1,28 @@
+[workspace]
+resolver = "3"
+members = ["crates/core", "crates/app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "UNLICENSED"
+
+[workspace.dependencies]
+anyhow = "1"
+log = "0.4"
+url = "2.5"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = true
+panic = "abort"
+
+[profile.dev]
+# Kleine Debug-Binaries (die exe landet im OneDrive-Ordner) und trotzdem Zeilennummern in Backtraces.
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+# Abhängigkeiten (wgpu, egui, sqlite) optimiert – macht Debug-Läufe deutlich flüssiger.
+opt-level = 2

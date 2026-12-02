@@ -1,0 +1,13 @@
+[Adblock Plus 2.0]
+! Title: Lenny
+! Eigene Ergänzungen zu EasyList/EasyPrivacy. Nur Drittanbieter, nur reine Tracker.
+! Session-Recorder
+||hotjar.com^$third-party
+||clarity.ms^$third-party
+||mouseflow.com^$third-party
+||fullstory.com^$third-party
+||smartlook.com^$third-party
+||luckyorange.com^$third-party
+! Fehler-Telemetrie fremder Seiten
+||browser.sentry-cdn.com^$third-party
+||ingest.sentry.io^$third-party

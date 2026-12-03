@@ -6,7 +6,7 @@
 //! winit. Das Ergebnis kommt als [`UserEvent::Control`] zurück auf den Hauptthread, wo die
 //! wartende Anfrage liegt.
 //!
-//! Lenny selbst kann diese UI nicht zeichnen: das Servo-Kindfenster liegt über der Shell.
+//! Yul selbst kann diese UI nicht zeichnen: das Servo-Kindfenster liegt über der Shell.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -67,7 +67,7 @@ impl Controls {
         let token = self.next.replace(self.next.get() + 1);
         self.pending.borrow_mut().insert(token, pending);
         let proxy = self.proxy.clone();
-        let ok = std::thread::Builder::new().name("lenny-dialog".into()).spawn(move || {
+        let ok = std::thread::Builder::new().name("yul-dialog".into()).spawn(move || {
             let answer = ui();
             let _ = proxy.send_event(UserEvent::Control(token, answer));
         });
@@ -160,7 +160,7 @@ impl Controls {
             },
             // Ohne eigenen Farbwähler bleibt die Farbe, wie sie ist.
             EmbedderControl::ColorPicker(c) => c.submit(),
-            // IME und Tooltips: noch nicht angebunden (Tooltips zeigt Lenny nicht an).
+            // IME und Tooltips: noch nicht angebunden (Tooltips zeigt Yul nicht an).
             EmbedderControl::InputMethod(_) | EmbedderControl::Tooltip(_) => {},
         }
     }
@@ -400,7 +400,7 @@ mod ui {
     // ---------- prompt(): kleines Eingabefenster ----------
 
     const ID_EDIT: i32 = 100;
-    const CLASS: &str = "LennyPrompt";
+    const CLASS: &str = "YulPrompt";
 
     thread_local! {
         static RESULT: RefCell<Option<String>> = const { RefCell::new(None) };

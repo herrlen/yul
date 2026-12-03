@@ -1,4 +1,4 @@
-# Lenny – Spezifikation v0.1
+# Yul – Spezifikation v0.1
 
 > Der schnellste und einfachste Browser. Ein Eingabefeld, keine Wartezeit, keine Ballast-Skripte.
 
@@ -11,7 +11,7 @@ Sprache: **Rust** durchgehend.
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
-│  Lenny-Shell (Rust, winit + egui)                           │
+│  Yul-Shell (Rust, winit + egui)                           │
 │  ┌───────────────────────────────────────────────────────┐  │
 │  │  Omnibox (einziges UI-Element)                        │  │
 │  └───────────────────────────────────────────────────────┘  │
@@ -58,7 +58,7 @@ Sprache: **Rust** durchgehend.
 4. **Manuell:** Tastenkürzel `Cmd/Ctrl + E` wechselt die Engine für die aktuelle Seite.
 
 **Sitzungen über beide Engines (Pflicht, sonst ist man nach dem Wechsel ausgeloggt):**
-- Lenny hält einen **eigenen Cookie-Master-Store** (SQLite, verschlüsselt mit OS-Keychain-Schlüssel).
+- Yul hält einen **eigenen Cookie-Master-Store** (SQLite, verschlüsselt mit OS-Keychain-Schlüssel).
 - Vor jedem Engine-Wechsel: Cookies der Domain aus der aktiven Engine lesen → in Master schreiben → in Ziel-Engine injizieren.
   - macOS: `WKHTTPCookieStore`
   - Windows: `CoreWebView2CookieManager`
@@ -95,7 +95,7 @@ Sprache: **Rust** durchgehend.
 **Ziel:** Ballast wird entfernt, bevor er Zeit kostet.
 
 **Stufe 1 – Netzwerk-Filter (vor dem Laden):**
-- Filterlisten: EasyList, EasyPrivacy, Fanboy Cookie Monster (bzw. aktuelle Nachfolger), eigene Lenny-Liste.
+- Filterlisten: EasyList, EasyPrivacy, Fanboy Cookie Monster (bzw. aktuelle Nachfolger), eigene Yul-Liste.
 - Ein Rust-Compiler übersetzt die Listen in das **native Format jeder Engine**:
   - Servo → Request-Interception im Embedding-Delegate, Matching mit `adblock`
   - macOS WKWebView → `WKContentRuleList` (JSON, vom System vorkompiliert, sehr schnell)
@@ -156,8 +156,8 @@ Sprache: **Rust** durchgehend.
 - Der Schalter steuert **nur** die LLM-Funktionen. Prerender-Vorhersage (Punkt 2) ist kein LLM und läuft immer lokal.
 
 **Lokal-Modus:**
-- Lenny spricht einen OpenAI-kompatiblen Endpunkt auf `localhost` an (Ollama, LM Studio, llama.cpp-Server).
-- Findet Lenny keinen, bietet er an, ein kleines Modell (3–4B, quantisiert) herunterzuladen und selbst zu starten.
+- Yul spricht einen OpenAI-kompatiblen Endpunkt auf `localhost` an (Ollama, LM Studio, llama.cpp-Server).
+- Findet Yul keinen, bietet er an, ein kleines Modell (3–4B, quantisiert) herunterzuladen und selbst zu starten.
 
 **Web-Modus:**
 - Einstellung: Endpunkt-URL + API-Key (Key in der OS-Keychain).
@@ -204,5 +204,5 @@ Jede Phase endet mit einem lauffähigen Build. Engine B kommt bewusst zuerst: so
 1. **Cookie-Sync zwischen Engines** – Logins können beim Wechsel verloren gehen. Prototyp in Phase 4 zuerst.
 2. **Servo-Kompatibilität** – viele Seiten landen anfangs auf Engine B. Kompat-Liste ist entscheidend.
 3. **Prerender-Nebenwirkungen** – Seiten, die beim Laden Aktionen auslösen. Strikte Ausschlussregeln, nur GET.
-4. **Updates/Sicherheit** – Engine B wird vom OS gepatcht, Servo muss Lenny selbst aktuell halten (Auto-Update ab Phase 4 Pflicht).
+4. **Updates/Sicherheit** – Engine B wird vom OS gepatcht, Servo muss Yul selbst aktuell halten (Auto-Update ab Phase 4 Pflicht).
 5. **Code-Signing** – macOS Notarisierung und Windows-Signatur einplanen, sonst warnt das OS beim Installieren.

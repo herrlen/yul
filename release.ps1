@@ -1,19 +1,19 @@
-﻿# Veröffentlicht ein Lenny-Release auf GitHub (herrlen/lenny-releases, öffentlich).
-#   .\release.ps1 -Notes "Was ist neu"            -> baut Lenny, signiert, lädt hoch
+﻿# Veröffentlicht ein Yul-Release auf GitHub (herrlen/yul-releases, öffentlich).
+#   .\release.ps1 -Notes "Was ist neu"            -> baut Yul, signiert, lädt hoch
 #   .\release.ps1 -DryRun                          -> nur Manifest + Liste, nichts hochladen
 # Vorher: Version in Cargo.toml erhöhen und committen; servo-host\build.ps1, falls sich
-# Servo geändert hat; build.ps1 tools (lenny-release.exe).
-# Signaturschlüssel: %USERPROFILE%\.lenny-release\update-signing.key (nie ins Repo!).
+# Servo geändert hat; build.ps1 tools (yul-release.exe).
+# Signaturschlüssel: %USERPROFILE%\.yul-release\update-signing.key (nie ins Repo!).
 # Hochgeladen werden nur Dateien, die sich seit dem letzten Release geändert haben; das
 # Manifest verweist für alles andere auf die älteren Releases (die deshalb bleiben müssen).
 param([string]$Notes = '', [switch]$DryRun)
 $ErrorActionPreference = 'Continue'   # gh/git schreiben auf stderr
 $root = $PSScriptRoot
-$repo = 'herrlen/lenny-releases'
-$dist = if ($env:LENNY_DIST) { $env:LENNY_DIST } else { 'D:\lenny\dist' }
-$tools = if ($env:LENNY_TOOLS) { $env:LENNY_TOOLS } else { 'D:\lenny\tools' }
-$tool = Join-Path $tools 'lenny-release.exe'
-$key = Join-Path $env:USERPROFILE '.lenny-release\update-signing.key'
+$repo = 'herrlen/yul-releases'
+$dist = if ($env:YUL_DIST) { $env:YUL_DIST } else { 'D:\yul\dist' }
+$tools = if ($env:YUL_TOOLS) { $env:YUL_TOOLS } else { 'D:\yul\tools' }
+$tool = Join-Path $tools 'yul-release.exe'
+$key = Join-Path $env:USERPROFILE '.yul-release\update-signing.key'
 
 function Fail($msg) { Write-Host "Abbruch: $msg" -ForegroundColor Red; exit 1 }
 
@@ -26,10 +26,10 @@ if (git -C $root status --porcelain) { Fail 'Arbeitskopie nicht sauber – erst 
 gh release view $tag --repo $repo *> $null
 if ($LASTEXITCODE -eq 0) { Fail "Release $tag gibt es schon – Version in Cargo.toml erhöhen" }
 
-# 1) Lenny in genau dieser Version bauen (Servo baut servo-host\build.ps1 separat).
+# 1) Yul in genau dieser Version bauen (Servo baut servo-host\build.ps1 separat).
 powershell -NoProfile -ExecutionPolicy Bypass -File "$root\build.ps1"
 if ($LASTEXITCODE) { Fail 'Build fehlgeschlagen' }
-if (-not (Test-Path "$dist\servo\lenny-servo.exe")) { Fail "Servo fehlt in $dist\servo" }
+if (-not (Test-Path "$dist\servo\yul-servo.exe")) { Fail "Servo fehlt in $dist\servo" }
 
 # 2) Voriges Manifest holen (für Delta), dann neues bauen und signieren.
 $work = Join-Path (Split-Path $dist) "release\$tag"
@@ -54,9 +54,9 @@ foreach ($line in Get-Content "$work\uploads.txt") {
 }
 if ($DryRun) { Write-Host "Trockenlauf: $($assets.Count) Dateien + Manifest lägen in $work"; exit 0 }
 
-# 4) Als Entwurf anlegen, hochladen, erst dann veröffentlichen – sonst sähe Lenny ein
+# 4) Als Entwurf anlegen, hochladen, erst dann veröffentlichen – sonst sähe Yul ein
 #    „neuestes“ Release ohne Manifest.
-$title = "Lenny $version"
+$title = "Yul $version"
 $body = if ($Notes) { $Notes } else { $title }
 gh release create $tag --repo $repo --draft --title $title --notes $body
 if ($LASTEXITCODE) { Fail 'Release anlegen fehlgeschlagen' }

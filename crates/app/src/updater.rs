@@ -1,15 +1,15 @@
-//! Auto-Update (Logik in `lenny-update`): Lenny prüft im Hintergrund, lädt geänderte Dateien
+//! Auto-Update (Logik in `yul-update`): Yul prüft im Hintergrund, lädt geänderte Dateien
 //! und spielt sie beim nächsten Start ein – oder sofort über „Update“ in der Leiste.
 //!
-//! Umgebungsvariablen (zum Testen): `LENNY_NO_UPDATE` schaltet ab, `LENNY_UPDATE_URL` und
-//! `LENNY_UPDATE_KEY` setzen Manifest-Adresse und öffentlichen Schlüssel,
-//! `LENNY_UPDATE_DELAY` die Wartezeit nach dem Start (Sekunden).
+//! Umgebungsvariablen (zum Testen): `YUL_NO_UPDATE` schaltet ab, `YUL_UPDATE_URL` und
+//! `YUL_UPDATE_KEY` setzen Manifest-Adresse und öffentlichen Schlüssel,
+//! `YUL_UPDATE_DELAY` die Wartezeit nach dem Start (Sekunden).
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use lenny_update as up;
+use yul_update as up;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Erst prüfen, wenn der Start vorbei ist.
@@ -58,8 +58,8 @@ fn exe_dir() -> Option<PathBuf> {
 
 impl Updater {
     pub fn start(repaint: egui::Context) -> Self {
-        let first = match (std::env::var_os("LENNY_NO_UPDATE"), exe_dir()) {
-            (Some(_), _) => Status::Off("LENNY_NO_UPDATE"),
+        let first = match (std::env::var_os("YUL_NO_UPDATE"), exe_dir()) {
+            (Some(_), _) => Status::Off("YUL_NO_UPDATE"),
             (_, None) => Status::Off("Programmordner unbekannt"),
             (None, Some(dir)) => match up::pending(&dir) {
                 Some(r) => Status::Ready { version: r.version },
@@ -71,7 +71,7 @@ impl Updater {
         if run && let Some(dir) = exe_dir() {
             let shared = Arc::clone(&state);
             let spawned = std::thread::Builder::new()
-                .name("lenny-update".into())
+                .name("yul-update".into())
                 .spawn(move || worker(&dir, &shared, &repaint));
             if let Err(e) = spawned {
                 log::warn!("Update-Prüfung: {e}");
@@ -103,13 +103,13 @@ fn worker(dir: &std::path::Path, state: &Mutex<State>, repaint: &egui::Context) 
         }
         repaint.request_repaint();
     };
-    let delay = std::env::var("LENNY_UPDATE_DELAY")
+    let delay = std::env::var("YUL_UPDATE_DELAY")
         .ok()
         .and_then(|s| s.parse().ok())
         .map_or(FIRST_CHECK, Duration::from_secs);
     std::thread::sleep(delay);
-    let url = std::env::var("LENNY_UPDATE_URL").unwrap_or_else(|_| up::MANIFEST_URL.to_owned());
-    let key = std::env::var("LENNY_UPDATE_KEY").unwrap_or_else(|_| up::PUBLIC_KEY.to_owned());
+    let url = std::env::var("YUL_UPDATE_URL").unwrap_or_else(|_| up::MANIFEST_URL.to_owned());
+    let key = std::env::var("YUL_UPDATE_KEY").unwrap_or_else(|_| up::PUBLIC_KEY.to_owned());
     let agent = up::agent();
     loop {
         set(Status::Checking);
@@ -167,7 +167,7 @@ fn check_once(
 /// und die neue Version gestartet; dieser Prozess soll sich sofort beenden.
 pub fn apply_pending() -> bool {
     wait_for_parent();
-    if std::env::var_os("LENNY_NO_UPDATE").is_some() {
+    if std::env::var_os("YUL_NO_UPDATE").is_some() {
         return false;
     }
     let (Some(dir), Ok(exe)) = (exe_dir(), std::env::current_exe()) else { return false };
@@ -185,7 +185,7 @@ pub fn apply_pending() -> bool {
     }
 }
 
-/// Lenny neu starten (nach „Update“-Klick, beim Beenden aufgerufen). Der neue Prozess wartet,
+/// Yul neu starten (nach „Update“-Klick, beim Beenden aufgerufen). Der neue Prozess wartet,
 /// bis dieser weg ist, und spielt dann das Update ein.
 pub fn restart() {
     if let Ok(exe) = std::env::current_exe() {
@@ -197,7 +197,7 @@ fn spawn(exe: &std::path::Path, wait: bool) -> bool {
     let mut cmd = std::process::Command::new(exe);
     cmd.args(std::env::args_os().skip(1));
     if wait {
-        cmd.env("LENNY_WAIT_PID", std::process::id().to_string());
+        cmd.env("YUL_WAIT_PID", std::process::id().to_string());
     }
     match cmd.spawn() {
         Ok(_) => true,
@@ -210,9 +210,9 @@ fn spawn(exe: &std::path::Path, wait: bool) -> bool {
 
 /// Nach einem Neustart: warten, bis die alte Instanz beendet ist (Profil, WebView2-Daten).
 fn wait_for_parent() {
-    let Some(pid) = std::env::var("LENNY_WAIT_PID").ok().and_then(|s| s.parse::<u32>().ok()) else { return };
+    let Some(pid) = std::env::var("YUL_WAIT_PID").ok().and_then(|s| s.parse::<u32>().ok()) else { return };
     // SAFETY: Umgebungsvariable nur für diesen Prozess entfernen, bevor Threads laufen.
-    unsafe { std::env::remove_var("LENNY_WAIT_PID") };
+    unsafe { std::env::remove_var("YUL_WAIT_PID") };
     #[cfg(windows)]
     {
         use windows::Win32::Foundation::CloseHandle;

@@ -1,4 +1,4 @@
-//! Auto-Update für Lenny (SPEC: „Servo muss Lenny selbst aktuell halten“).
+//! Auto-Update für Yul (SPEC: „Servo muss Yul selbst aktuell halten“).
 //!
 //! - Ein Release besteht aus `manifest.json`, `manifest.json.sig` (Ed25519 über die exakten
 //!   Bytes) und den Dateien. Jede Datei steht mit Pfad, Größe, SHA-256 und URL im Manifest.
@@ -22,14 +22,14 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 /// Manifest des neuesten Releases (GitHub leitet `latest` auf das jüngste Release um).
-pub const MANIFEST_URL: &str = "https://github.com/herrlen/lenny-releases/releases/latest/download/manifest.json";
+pub const MANIFEST_URL: &str = "https://github.com/herrlen/yul-releases/releases/latest/download/manifest.json";
 /// Öffentlicher Schlüssel für Release-Signaturen (Base64). Der private liegt nur beim
 /// Herausgeber (siehe `release.ps1`).
 pub const PUBLIC_KEY: &str = "DRJFYBJxDn14O55XVKkhLnrKg+sOEKaylgfLj3DyRLc=";
 /// Ordner neben der exe für heruntergeladene, noch nicht eingespielte Dateien.
 pub const STAGING_DIR: &str = "update";
 const READY_FILE: &str = "ready.json";
-const OLD_SUFFIX: &str = ".lenny-old";
+const OLD_SUFFIX: &str = ".yul-old";
 const MAX_MANIFEST: u64 = 1 << 20;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -180,7 +180,7 @@ fn with_suffix(p: &Path, suffix: &str) -> PathBuf {
 pub fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_connect(Some(Duration::from_secs(20)))
-        .user_agent(concat!("Lenny/", env!("CARGO_PKG_VERSION"), " (update)"))
+        .user_agent(concat!("Yul/", env!("CARGO_PKG_VERSION"), " (update)"))
         .build()
         .into()
 }
@@ -367,7 +367,8 @@ pub fn cleanup(dir: &Path) {
                 if !(top && e.file_name() == STAGING_DIR) {
                     walk(&p, false);
                 }
-            } else if e.file_name().to_string_lossy().ends_with(OLD_SUFFIX) {
+            } else if [OLD_SUFFIX, ".lenny-old"].iter().any(|s| e.file_name().to_string_lossy().ends_with(s)) {
+                // `.lenny-old`: aus der Zeit, als Yul noch Lenny hieß.
                 let _ = fs::remove_file(&p);
             }
         }
@@ -381,7 +382,7 @@ pub fn cleanup(dir: &Path) {
 /// darunter nur `servo/`.
 fn shipped(rel: &str) -> bool {
     match rel.split_once('/') {
-        None => rel != "lenny-debug.exe" && !rel.ends_with(OLD_SUFFIX) && !rel.ends_with(".part"),
+        None => rel != "yul-debug.exe" && !rel.ends_with(OLD_SUFFIX) && !rel.ends_with(".part"),
         Some((top, rest)) => top == "servo" && !rest.ends_with(OLD_SUFFIX) && !rest.ends_with(".part"),
     }
 }
@@ -449,7 +450,7 @@ pub fn build_manifest(
         };
         files.push(FileEntry { path: rel, size, sha256, url });
     }
-    ensure!(files.iter().any(|f| f.path == "lenny.exe"), "lenny.exe fehlt in {}", dir.display());
+    ensure!(files.iter().any(|f| f.path == "yul.exe"), "yul.exe fehlt in {}", dir.display());
     let m = Manifest { version: version.to_owned(), notes: notes.to_owned(), files };
     m.validate()?;
     Ok((m, uploads))
@@ -460,7 +461,7 @@ mod tests {
     use super::*;
 
     fn tmp(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("lenny-update-test-{name}-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("yul-update-test-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
@@ -522,20 +523,21 @@ mod tests {
         let d = tmp("build");
         fs::create_dir_all(d.join("servo")).unwrap();
         fs::create_dir_all(d.join("old")).unwrap();
-        fs::write(d.join("lenny.exe"), b"exe-1").unwrap();
-        fs::write(d.join("lenny-debug.exe"), b"dbg").unwrap();
-        fs::write(d.join("old/123-lenny.exe"), b"alt").unwrap();
+        fs::write(d.join("yul.exe"), b"exe-1").unwrap();
+        fs::write(d.join("yul-debug.exe"), b"dbg").unwrap();
+        fs::write(d.join("old/123-yul.exe"), b"alt").unwrap();
         fs::write(d.join("servo/a.dll"), b"dll").unwrap();
         let (m1, up1) = build_manifest(&d, "0.1.0", "https://h/v0.1.0", "", None).unwrap();
         let paths: Vec<_> = m1.files.iter().map(|f| f.path.as_str()).collect();
-        assert_eq!(paths, ["lenny.exe", "servo/a.dll"]);
+        assert_eq!(paths, ["servo/a.dll", "yul.exe"], "sortiert, ohne Debug-Build und old/");
         assert_eq!(up1.len(), 2);
 
-        fs::write(d.join("lenny.exe"), b"exe-2").unwrap();
+        fs::write(d.join("yul.exe"), b"exe-2").unwrap();
         let (m2, up2) = build_manifest(&d, "0.1.1", "https://h/v0.1.1", "", Some(&m1)).unwrap();
-        assert_eq!(up2.len(), 1, "nur lenny.exe neu");
-        assert!(m2.files[0].url.starts_with("https://h/v0.1.1/"));
-        assert!(m2.files[1].url.starts_with("https://h/v0.1.0/"));
+        assert_eq!(up2.len(), 1, "nur yul.exe neu");
+        let url = |p: &str| m2.files.iter().find(|f| f.path == p).unwrap().url.clone();
+        assert!(url("yul.exe").starts_with("https://h/v0.1.1/"));
+        assert!(url("servo/a.dll").starts_with("https://h/v0.1.0/"), "unverändert → altes Release");
         let _ = fs::remove_dir_all(&d);
     }
 
@@ -543,28 +545,28 @@ mod tests {
     fn apply_swaps_files_and_cleans_up() {
         let d = tmp("apply");
         fs::create_dir_all(d.join("servo")).unwrap();
-        fs::write(d.join("lenny.exe"), b"alt").unwrap();
+        fs::write(d.join("yul.exe"), b"alt").unwrap();
         fs::write(d.join("servo/a.dll"), b"bleibt").unwrap();
 
-        // Bereitgestellt wie von `stage`: neue lenny.exe und eine neue Datei.
+        // Bereitgestellt wie von `stage`: neue yul.exe und eine neue Datei.
         let base = staging(&d).join("0.2.0");
         fs::create_dir_all(base.join("servo")).unwrap();
-        fs::write(base.join("lenny.exe"), b"neu").unwrap();
+        fs::write(base.join("yul.exe"), b"neu").unwrap();
         fs::write(base.join("servo/b.dll"), b"b").unwrap();
-        let ready = Ready { version: "0.2.0".into(), files: vec!["lenny.exe".into(), "servo/b.dll".into()] };
+        let ready = Ready { version: "0.2.0".into(), files: vec!["yul.exe".into(), "servo/b.dll".into()] };
         fs::write(staging(&d).join(READY_FILE), serde_json::to_vec(&ready).unwrap()).unwrap();
 
         assert!(pending(&d).is_some());
         assert_eq!(apply(&d).unwrap().as_deref(), Some("0.2.0"));
-        assert_eq!(fs::read(d.join("lenny.exe")).unwrap(), b"neu");
+        assert_eq!(fs::read(d.join("yul.exe")).unwrap(), b"neu");
         assert_eq!(fs::read(d.join("servo/b.dll")).unwrap(), b"b");
         assert_eq!(fs::read(d.join("servo/a.dll")).unwrap(), b"bleibt");
-        assert!(d.join("lenny.exe.lenny-old").exists());
+        assert!(d.join("yul.exe.yul-old").exists());
         assert!(!staging(&d).exists());
         assert_eq!(apply(&d).unwrap(), None, "nichts mehr bereit");
 
         cleanup(&d);
-        assert!(!d.join("lenny.exe.lenny-old").exists());
+        assert!(!d.join("yul.exe.yul-old").exists());
         let _ = fs::remove_dir_all(&d);
     }
 
@@ -572,7 +574,7 @@ mod tests {
     fn incomplete_staging_is_not_pending() {
         let d = tmp("incomplete");
         fs::create_dir_all(staging(&d)).unwrap();
-        let ready = Ready { version: "0.2.0".into(), files: vec!["lenny.exe".into()] };
+        let ready = Ready { version: "0.2.0".into(), files: vec!["yul.exe".into()] };
         fs::write(staging(&d).join(READY_FILE), serde_json::to_vec(&ready).unwrap()).unwrap();
         assert!(pending(&d).is_none());
         assert_eq!(apply(&d).unwrap(), None);
@@ -582,10 +584,10 @@ mod tests {
     #[test]
     fn changed_files_compares_content() {
         let d = tmp("changed");
-        fs::write(d.join("lenny.exe"), b"abc").unwrap();
+        fs::write(d.join("yul.exe"), b"abc").unwrap();
         let (m, _) = build_manifest(&d, "0.1.0", "https://h/x", "", None).unwrap();
         assert!(changed_files(&m, &d).is_empty());
-        fs::write(d.join("lenny.exe"), b"abd").unwrap();
+        fs::write(d.join("yul.exe"), b"abd").unwrap();
         assert_eq!(changed_files(&m, &d).len(), 1);
         let _ = fs::remove_dir_all(&d);
     }

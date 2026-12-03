@@ -1,4 +1,4 @@
-# Build-Umgebung für Lenny: Linux-Container, cross-compiliert nach Windows (x86_64-pc-windows-gnu).
+# Build-Umgebung für Yul: Linux-Container, cross-compiliert nach Windows (x86_64-pc-windows-gnu).
 FROM rust:1-bookworm
 
 RUN apt-get update \

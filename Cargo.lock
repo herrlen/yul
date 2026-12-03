@@ -2208,72 +2208,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "lenny"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "base64 0.22.1",
- "directories",
- "eframe",
- "egui",
- "env_logger",
- "image-webp",
- "lenny-core",
- "lenny-update",
- "log",
- "serde_json",
- "ureq",
- "url",
- "webview2-com",
- "windows",
- "windows-core",
- "wry",
-]
-
-[[package]]
-name = "lenny-compiler"
-version = "0.1.0"
-dependencies = [
- "adblock",
- "anyhow",
- "log",
- "psl",
- "serde",
- "serde_json",
- "ureq",
- "url",
-]
-
-[[package]]
-name = "lenny-core"
-version = "0.1.0"
-dependencies = [
- "aes-gcm",
- "anyhow",
- "lenny-compiler",
- "log",
- "rusqlite",
- "serde",
- "serde_json",
- "url",
-]
-
-[[package]]
-name = "lenny-update"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "base64 0.22.1",
- "ed25519-dalek",
- "getrandom 0.3.4",
- "log",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "ureq",
-]
-
-[[package]]
 name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5330,6 +5264,72 @@ dependencies = [
  "quote",
  "syn 3.0.10",
  "synstructure",
+]
+
+[[package]]
+name = "yul"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "directories",
+ "eframe",
+ "egui",
+ "env_logger",
+ "image-webp",
+ "log",
+ "serde_json",
+ "ureq",
+ "url",
+ "webview2-com",
+ "windows",
+ "windows-core",
+ "wry",
+ "yul-core",
+ "yul-update",
+]
+
+[[package]]
+name = "yul-compiler"
+version = "0.1.0"
+dependencies = [
+ "adblock",
+ "anyhow",
+ "log",
+ "psl",
+ "serde",
+ "serde_json",
+ "ureq",
+ "url",
+]
+
+[[package]]
+name = "yul-core"
+version = "0.1.0"
+dependencies = [
+ "aes-gcm",
+ "anyhow",
+ "log",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "url",
+ "yul-compiler",
+]
+
+[[package]]
+name = "yul-update"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "ed25519-dalek",
+ "getrandom 0.3.4",
+ "log",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "ureq",
 ]
 
 [[package]]

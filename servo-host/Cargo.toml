@@ -1,17 +1,17 @@
-# Engine A für Lenny: Servo in einem eigenen Prozess (lenny-servo.exe).
+# Engine A für Yul: Servo in einem eigenen Prozess (yul-servo.exe).
 #
-# Wird NICHT mit dem Lenny-Workspace gebaut, sondern als Mitglied des Servo-Workspaces
-# (Junction D:\lenny\servo\ports\lenny-host -> dieser Ordner), damit die Servo-Artefakte
+# Wird NICHT mit dem Yul-Workspace gebaut, sondern als Mitglied des Servo-Workspaces
+# (Junction D:\yul\servo\ports\yul-host -> dieser Ordner), damit die Servo-Artefakte
 # wiederverwendet werden. Bauen: .\servo-host\build.ps1
 [package]
-name = "lenny-servo"
+name = "yul-servo"
 version = "0.1.0"
 edition = "2024"
 license = "MPL-2.0"
 publish = false
 
 [[bin]]
-name = "lenny-servo"
+name = "yul-servo"
 path = "src/main.rs"
 
 [dependencies]
@@ -19,10 +19,10 @@ base64 = { workspace = true }
 content-security-policy = { workspace = true }
 cookie = { workspace = true }
 http = { workspace = true }
-# Lennys Seiten-Compiler (Werbe-/Tracking-Filter, Skript-Budget). Junction
-# D:\lenny\servo\ports\lenny-compiler -> crates/compiler, angelegt von build.ps1.
-# Ohne Feature `update`: Listen lädt Lenny, hier wird nur der Engine-Cache gelesen.
-lenny-compiler = { path = "../lenny-compiler", default-features = false }
+# Yuls Seiten-Compiler (Werbe-/Tracking-Filter, Skript-Budget). Junction
+# D:\yul\servo\ports\yul-compiler -> crates/compiler, angelegt von build.ps1.
+# Ohne Feature `update`: Listen lädt Yul, hier wird nur der Engine-Cache gelesen.
+yul-compiler = { path = "../yul-compiler", default-features = false }
 euclid = { workspace = true }
 image = { workspace = true }
 keyboard-types = { workspace = true }

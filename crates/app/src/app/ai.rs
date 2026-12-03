@@ -5,17 +5,17 @@
 //!   Endpunkt mit API-Key aus der Keychain – beim ersten Mal erst nach Bestätigung.
 //! - Gesperrte Domains (Einstellungen) bekommen nie KI, auch nicht lokal.
 //! - Der Seitentext kommt aus dem Seitenzustand (`tx`, siehe `snapshot.js`); die Anfrage läuft
-//!   in einem eigenen Thread, das Ergebnis holt [`Lenny::poll_ai`] im UI-Frame ab.
+//!   in einem eigenen Thread, das Ergebnis holt [`Yul::poll_ai`] im UI-Frame ab.
 
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use egui::{Color32, RichText};
-use lenny_core::AiMode;
-use lenny_core::ai::{self, Message};
+use yul_core::AiMode;
+use yul_core::ai::{self, Message};
 
-use super::{Lenny, Overlay};
+use super::{Yul, Overlay};
 use crate::engine::{Capture, ViewId};
 
 /// So lange darf eine Antwort dauern (kleine lokale Modelle auf der CPU sind langsam).
@@ -54,7 +54,7 @@ struct Endpoint {
     key: Option<String>,
 }
 
-impl Lenny {
+impl Yul {
     /// Strg+J oder `?`-Frage: Voraussetzungen prüfen, dann Seitentext anfordern.
     pub(super) fn start_ai(&mut self, kind: AiKind) {
         let s = &self.settings;
@@ -149,7 +149,7 @@ impl Lenny {
         };
         let (tx, rx) = channel();
         let repaint = self.egui_ctx.clone();
-        let spawned = std::thread::Builder::new().name("lenny-ai".into()).spawn(move || {
+        let spawned = std::thread::Builder::new().name("yul-ai".into()).spawn(move || {
             let _ = tx.send(request(&ep, &messages));
             repaint.request_repaint();
         });
@@ -157,6 +157,18 @@ impl Lenny {
             Ok(_) => AiState::Thinking(rx),
             Err(e) => AiState::Failed(format!("Thread: {e}")),
         };
+    }
+
+    /// Der Seitentext kam nicht (Seite lädt noch oder hängt).
+    pub(super) fn ai_capture_failed(&mut self, view: ViewId) {
+        if let Overlay::Ai(panel) = &mut self.overlay
+            && panel.view == view
+            && matches!(panel.state, AiState::Reading)
+        {
+            panel.state = AiState::Failed(
+                "Der Seitentext ließ sich nicht lesen – lädt die Seite noch? Gleich noch einmal versuchen.".into(),
+            );
+        }
     }
 
     /// Antwort abholen (jeder Frame, solange das Overlay offen ist).
@@ -256,7 +268,7 @@ impl Lenny {
         ui.heading("KI im Web-Modus");
         ui.add_space(8.0);
         ui.label(format!(
-            "Für KI-Funktionen schickt Lenny den Text der aktuellen Seite (höchstens {} Zeichen), \
+            "Für KI-Funktionen schickt Yul den Text der aktuellen Seite (höchstens {} Zeichen), \
              ihren Titel und ihre URL – bei Fragen auch die Frage – an {host}.",
             ai::MAX_PAGE_CHARS
         ));
@@ -286,7 +298,7 @@ fn request(ep: &Endpoint, messages: &[Message]) -> Result<String> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(TIMEOUT))
         .http_status_as_error(false)
-        .user_agent(concat!("Lenny/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("Yul/", env!("CARGO_PKG_VERSION")))
         .build()
         .into();
     let auth = ep.key.as_ref().map(|k| format!("Bearer {k}"));

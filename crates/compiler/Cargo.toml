@@ -1,22 +1,22 @@
 [package]
-name = "lenny-compiler"
+name = "yul-compiler"
 version = "0.1.0"
 edition = "2024"
 license = "UNLICENSED"
-description = "Lenny-Seiten-Compiler: Netzwerkfilter, Kosmetik, Consent, Skript-Budget"
+description = "Yul-Seiten-Compiler: Netzwerkfilter, Kosmetik, Consent, Skript-Budget"
 
 # Versionen bewusst ohne `workspace = true`: das Crate wird auch aus dem Servo-Workspace
-# heraus gebaut (servo-host), dort gibt es Lennys Workspace-Einträge nicht.
+# heraus gebaut (servo-host), dort gibt es Yuls Workspace-Einträge nicht.
 [features]
 default = ["update"]
-# Filterlisten herunterladen und im Hintergrund aktualisieren (nur in Lenny selbst).
+# Filterlisten herunterladen und im Hintergrund aktualisieren (nur in Yul selbst).
 update = ["dep:ureq"]
 
 [dependencies]
 anyhow = "1"
 log = "0.4"
 url = "2.5"
-# Genau diese Version: Lenny und der Servo-Prozess teilen sich den serialisierten Engine-Cache.
+# Genau diese Version: Yul und der Servo-Prozess teilen sich den serialisierten Engine-Cache.
 adblock = { version = "=0.13.6", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling"] }
 psl = "2"
 serde = { version = "1", features = ["derive"] }

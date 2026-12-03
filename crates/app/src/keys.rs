@@ -49,7 +49,7 @@ const SHORTCUTS: &[(Modifiers, Key, Action)] = &[
     (Modifiers::COMMAND, Key::R, Action::Reload),
 ];
 
-/// Liest Kürzel aus der egui-Eingabe (nur wirksam, solange das Lenny-Fenster selbst den Fokus hat).
+/// Liest Kürzel aus der egui-Eingabe (nur wirksam, solange das Yul-Fenster selbst den Fokus hat).
 pub fn poll(ctx: &egui::Context) -> Vec<Action> {
     ctx.input_mut(|i| {
         SHORTCUTS

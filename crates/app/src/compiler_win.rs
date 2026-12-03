@@ -7,7 +7,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use lenny_core::compiler::{CONSENT_JS, Compiler, ResourceType, ViewId};
+use yul_core::compiler::{CONSENT_JS, Compiler, ResourceType, ViewId};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
     AddScriptToExecuteOnDocumentCreatedCompletedHandler, NavigationStartingEventHandler,
@@ -74,7 +74,7 @@ pub fn install(view: &wry::WebView, id: ViewId, compiler: Rc<RefCell<Compiler>>)
                     let resp = env.CreateWebResourceResponse(
                         None::<&IStream>,
                         403,
-                        w!("Blocked by Lenny"),
+                        w!("Blocked by Yul"),
                         w!(""),
                     )?;
                     args.SetResponse(&resp)?;

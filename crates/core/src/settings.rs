@@ -1,4 +1,4 @@
-//! Einstellungen von Lenny. Liegen als Key/Value in der SQLite-Datei.
+//! Einstellungen von Yul. Liegen als Key/Value in der SQLite-Datei.
 
 use anyhow::Result;
 

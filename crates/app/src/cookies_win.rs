@@ -3,7 +3,7 @@
 //! Der Cookie-Speicher gehört zum Profil (Datenordner), nicht zur einzelnen WebView: Jede
 //! WebView desselben Profils sieht dieselben Cookies.
 
-use lenny_core::cookies::{Cookie, SameSite};
+use yul_core::cookies::{Cookie, SameSite};
 use webview2_com::GetCookiesCompletedHandler;
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use windows::core::{BOOL, HSTRING, Interface, PWSTR};

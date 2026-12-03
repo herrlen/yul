@@ -1,5 +1,5 @@
 [package]
-name = "lenny-core"
+name = "yul-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -9,7 +9,7 @@ anyhow.workspace = true
 url.workspace = true
 rusqlite = { version = "0.43", features = ["bundled"] }
 # Seiten-Compiler (eigenes Crate, auch vom Servo-Prozess genutzt).
-lenny-compiler = { path = "../compiler" }
+yul-compiler = { path = "../compiler" }
 log.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

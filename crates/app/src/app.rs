@@ -1,4 +1,4 @@
-//! Die Lenny-Shell: ein Fenster, eine Omnibox, darunter die Seite.
+//! Die Yul-Shell: ein Fenster, eine Omnibox, darunter die Seite.
 //!
 //! Keine Tabs (Punkt 4): Wer über die Omnibox, ein Popup oder den Stapel woanders hingeht,
 //! parkt die aktuelle Seite als Snapshot. Ein Eintrag im Stapel entspricht einem „Tab“;
@@ -12,12 +12,12 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
 use egui::{Color32, Key, Modifiers, RichText};
-use lenny_core::compiler::party::site_of_url;
-use lenny_core::compiler::{self, Compiler, FilterUpdate, ListStore};
-use lenny_core::cookies::{self, Cookie, CookieVault};
-use lenny_core::router::{self, EngineKind, Fallback, Health, Route, Router};
-use lenny_core::snapshot::{self, LiveReason, MAX_LIVE, SnapshotFiles};
-use lenny_core::{HistoryEntry, Settings, Snapshot, Store, omnibox};
+use yul_core::compiler::party::site_of_url;
+use yul_core::compiler::{self, Compiler, FilterUpdate, ListStore};
+use yul_core::cookies::{self, Cookie, CookieVault};
+use yul_core::router::{self, EngineKind, Fallback, Health, Route, Router};
+use yul_core::snapshot::{self, LiveReason, MAX_LIVE, SnapshotFiles};
+use yul_core::{HistoryEntry, Settings, Snapshot, Store, omnibox};
 use wry::WebContext;
 
 use crate::engine::{Capture, EngineEvent, Parent, Pool, Shared, ViewId, WebEngine};
@@ -146,7 +146,7 @@ struct Reveal {
     ready_at: Option<Instant>,
 }
 
-pub struct Lenny {
+pub struct Yul {
     store: Store,
     settings: Settings,
     data_dir: PathBuf,
@@ -157,7 +157,7 @@ pub struct Lenny {
     web_context: Option<Box<WebContext>>,
     /// Profil von Engine A (Platzhalter), erst bei Bedarf angelegt.
     web_context_a: Option<Box<WebContext>>,
-    /// Engine A: `lenny-servo.exe`, falls vorhanden; der Prozess startet beim ersten Bedarf.
+    /// Engine A: `yul-servo.exe`, falls vorhanden; der Prozess startet beim ersten Bedarf.
     servo_exe: Option<std::path::PathBuf>,
     servo: Option<Rc<ServoHost>>,
     /// WebView2-Platzhalter statt Servo (Debug-Schalter).
@@ -186,7 +186,7 @@ pub struct Lenny {
     last_bounds: Option<[f32; 4]>,
     webview_visible: bool,
     window_focused: bool,
-    /// Seit wann das Lenny-Fenster (nicht die Seite) den Fokus hat.
+    /// Seit wann das Yul-Fenster (nicht die Seite) den Fokus hat.
     shell_focus_since: Option<Instant>,
 
     // Snapshots (Phase 3).
@@ -233,7 +233,7 @@ pub struct Lenny {
     /// Akku, Energiesparmodus, getaktete Verbindung → Pool = 0.
     power: PowerWatch,
 
-    /// Auto-Update; nach Klick auf „Update“ startet Lenny beim Beenden neu.
+    /// Auto-Update; nach Klick auf „Update“ startet Yul beim Beenden neu.
     updater: Updater,
     restart_on_exit: bool,
 
@@ -255,10 +255,10 @@ pub struct Lenny {
     restores: u32,
 }
 
-impl Lenny {
+impl Yul {
     pub fn new(cc: &eframe::CreationContext<'_>, t0: Instant) -> Self {
         let data_dir = data_dir();
-        let store = Store::open(&data_dir.join("lenny.db")).unwrap_or_else(|e| {
+        let store = Store::open(&yul_core::profile::db_file(&data_dir)).unwrap_or_else(|e| {
             log::error!("Datenbank nicht verfügbar, nutze In-Memory: {e:#}");
             Store::open_in_memory().expect("In-Memory-SQLite")
         });
@@ -300,13 +300,13 @@ impl Lenny {
             None => settings.start_url().unwrap_or_default().to_owned(),
         };
 
-        // Engine-Router: Engine A ist Servo (lenny-servo.exe neben Lenny) oder – per
+        // Engine-Router: Engine A ist Servo (yul-servo.exe neben Yul) oder – per
         // Debug-Schalter – der WebView2-Platzhalter. Ohne beides geht alles an Engine B.
         let stand_in = store.get_setting(K_STAND_IN).ok().flatten().as_deref() == Some("1");
         let servo_exe = crate::servo_host::find_exe();
         match &servo_exe {
             Some(p) => log::info!("Engine A: Servo ({})", p.display()),
-            None => log::info!("Engine A: lenny-servo.exe nicht gefunden"),
+            None => log::info!("Engine A: yul-servo.exe nicht gefunden"),
         }
         let extra_compat = std::fs::read_to_string(data_dir.join("compat.json")).ok();
         let router = Router::new(stand_in || servo_exe.is_some(), &store, extra_compat.as_deref());
@@ -358,7 +358,7 @@ impl Lenny {
             engine_error: None,
             events_tx,
             events_rx,
-            omnibox_id: egui::Id::unique("lenny-omnibox"),
+            omnibox_id: egui::Id::unique("yul-omnibox"),
             editing: false,
             select_all_pending: false,
             suggestions: Vec::new(),
@@ -420,7 +420,7 @@ impl Lenny {
         }
     }
 
-    /// Tastaturfokus von der Seite zurück ins Lenny-Fenster.
+    /// Tastaturfokus von der Seite zurück ins Yul-Fenster.
     fn focus_shell(&self) {
         let parent = self.parent;
         self.with_engine(|e| e.focus_shell(parent));
@@ -485,7 +485,7 @@ impl Lenny {
         if let Some(h) = self.servo.as_ref().filter(|h| h.alive()) {
             return Ok(h.clone());
         }
-        let exe = self.servo_exe.clone().ok_or_else(|| anyhow::anyhow!("lenny-servo.exe fehlt"))?;
+        let exe = self.servo_exe.clone().ok_or_else(|| anyhow::anyhow!("yul-servo.exe fehlt"))?;
         let hwnd = parent.hwnd().ok_or_else(|| anyhow::anyhow!("kein Fenster-Handle"))?;
         // Dieselben Seiten-Skripte wie in WebView2, dazu das Consent-Ablehnen (dort über den
         // Compiler eingehängt).
@@ -873,7 +873,7 @@ impl Lenny {
     }
 
     /// Ist der letzte Snapshot der sichtbaren Seite noch aktuell? Ja, wenn er gerade erst
-    /// entstand oder der Nutzer seitdem nur in der Lenny-Leiste war (Seite unverändert).
+    /// entstand oder der Nutzer seitdem nur in der Yul-Leiste war (Seite unverändert).
     fn fresh_enough(&self) -> bool {
         self.fresh.as_ref().is_some_and(|f| {
             f.view == self.active
@@ -1179,7 +1179,7 @@ impl Lenny {
         let texture = self
             .snap_files
             .as_ref()
-            .and_then(|f| stack::load_texture(&self.egui_ctx, "lenny-restore", &f.full_path(id)));
+            .and_then(|f| stack::load_texture(&self.egui_ctx, "yul-restore", &f.full_path(id)));
         // 2. Seite im Hintergrund neu laden.
         let Some(view) = self.load_in_next_view(&go.url, go.kind, go.route, removed, park) else { return };
         self.reveal =
@@ -1245,6 +1245,7 @@ impl Lenny {
         for v in stuck {
             log::warn!("Snapshot [{v}] hängt – abgebrochen");
             self.capturing.remove(&v);
+            self.ai_capture_failed(v);
             if v == self.active
                 && let Some(t) = self.then.take()
             {
@@ -1528,7 +1529,7 @@ impl Lenny {
                 let label = RichText::new(" Update ").monospace().color(Color32::BLACK).background_color(Color32::from_rgb(80, 190, 120));
                 if ui
                     .add(egui::Label::new(label).sense(egui::Sense::click()))
-                    .on_hover_text(format!("Lenny {v} ist geladen – klicken zum Neustarten (sonst beim nächsten Start)"))
+                    .on_hover_text(format!("Yul {v} ist geladen – klicken zum Neustarten (sonst beim nächsten Start)"))
                     .clicked()
                 {
                     self.restart_on_exit = true;
@@ -1549,7 +1550,7 @@ impl Lenny {
                 self.toggle_full_load();
             }
             if ai_switch(ui, &self.settings) {
-                use lenny_core::AiMode;
+                use yul_core::AiMode;
                 self.settings.ai_mode = match self.settings.ai_mode {
                     AiMode::Off => AiMode::Local,
                     AiMode::Local => AiMode::Web,
@@ -1710,7 +1711,7 @@ impl Lenny {
                 ui.add(
                     egui::TextEdit::singleline(&mut draft.search_template)
                         .desired_width(420.0)
-                        .hint_text(lenny_core::settings::DEFAULT_SEARCH),
+                        .hint_text(yul_core::settings::DEFAULT_SEARCH),
                 )
                 .on_hover_text("{} wird durch die Suchanfrage ersetzt");
                 ui.end_row();
@@ -1728,7 +1729,7 @@ impl Lenny {
                 ui.end_row();
 
                 {
-                    use lenny_core::AiMode;
+                    use yul_core::AiMode;
                     ui.label("KI");
                     ui.horizontal(|ui| {
                         ui.radio_value(&mut draft.ai_mode, AiMode::Off, "Aus");
@@ -1753,11 +1754,11 @@ impl Lenny {
                     ui.add(
                         egui::TextEdit::singleline(&mut draft.ai_local_url)
                             .desired_width(420.0)
-                            .hint_text(lenny_core::ai::DEFAULT_LOCAL_URL),
+                            .hint_text(yul_core::ai::DEFAULT_LOCAL_URL),
                     )
                     .on_hover_text("OpenAI-kompatibel, nur localhost/127.0.0.1. Ollama: http://127.0.0.1:11434/v1, LM Studio: http://127.0.0.1:1234/v1");
                     ui.end_row();
-                    if !lenny_core::ai::is_local_endpoint(&draft.ai_local_url) {
+                    if !yul_core::ai::is_local_endpoint(&draft.ai_local_url) {
                         ui.label("");
                         ui.colored_label(Color32::LIGHT_RED, "Nur Adressen auf diesem Rechner (localhost, 127.0.0.1).");
                         ui.end_row();
@@ -1801,7 +1802,7 @@ impl Lenny {
                         }
                     })
                     .response
-                    .on_hover_text("Liegt in der Windows-Anmeldeinformationsverwaltung, nicht in der Lenny-Datenbank.");
+                    .on_hover_text("Liegt in der Windows-Anmeldeinformationsverwaltung, nicht in der Yul-Datenbank.");
                     ui.end_row();
 
                     ui.label("Gesperrte Domains");
@@ -1828,7 +1829,7 @@ impl Lenny {
 
                 ui.label("Vorladen");
                 ui.horizontal(|ui| {
-                    ui.add(egui::Slider::new(&mut draft.prerender_pool, 0..=lenny_core::predict::MAX_POOL));
+                    ui.add(egui::Slider::new(&mut draft.prerender_pool, 0..=yul_core::predict::MAX_POOL));
                     ui.label(
                         RichText::new("Seiten, die wahrscheinlich als Nächstes kommen, unsichtbar vorladen (0 = aus)")
                             .weak(),
@@ -1943,7 +1944,7 @@ impl Lenny {
                 if let Overlay::Settings(draft) = std::mem::replace(&mut self.overlay, Overlay::None) {
                     let mut s = *draft;
                     if s.search_template.trim().is_empty() {
-                        s.search_template = lenny_core::settings::DEFAULT_SEARCH.to_owned();
+                        s.search_template = yul_core::settings::DEFAULT_SEARCH.to_owned();
                     }
                     s.last_url.clone_from(&self.settings.last_url);
                     // Neue Endpunkt-Adresse = neuer Empfänger: Hinweis erneut zeigen.
@@ -2163,7 +2164,7 @@ impl Lenny {
         ui.add_space(16.0);
         ui.strong("Engine A");
         let servo = match (&self.servo_exe, &self.servo) {
-            (None, _) => "lenny-servo.exe nicht gefunden – ohne Platzhalter geht alles an Engine B".to_owned(),
+            (None, _) => "yul-servo.exe nicht gefunden – ohne Platzhalter geht alles an Engine B".to_owned(),
             (Some(_), Some(h)) if h.alive() => "Servo läuft".to_owned(),
             (Some(_), _) => "Servo bereit (startet beim ersten Bedarf)".to_owned(),
         };
@@ -2182,7 +2183,7 @@ impl Lenny {
             let _ = self.store.set_setting(K_STAND_IN, if stand_in { "1" } else { "0" });
         }
         ui.add_space(12.0);
-        ui.label(RichText::new(format!("Lenny {}", env!("CARGO_PKG_VERSION"))).weak());
+        ui.label(RichText::new(format!("Yul {}", env!("CARGO_PKG_VERSION"))).weak());
     }
 
     /// Zeigt den Screenshot des wiederhergestellten Eintrags, bis die Seite fertig ist.
@@ -2210,7 +2211,7 @@ impl Lenny {
     fn prepare_startup_reveal(&mut self) {
         let Some(snap) = &self.startup_snapshot else { return };
         let Some(files) = &self.snap_files else { return };
-        if let Some(texture) = stack::load_texture(&self.egui_ctx, "lenny-restore", &files.full_path(snap.id)) {
+        if let Some(texture) = stack::load_texture(&self.egui_ctx, "yul-restore", &files.full_path(snap.id)) {
             self.reveal = Some(Reveal { texture, started: Instant::now(), shown: false, startup: true, ready_at: None });
         }
     }
@@ -2259,7 +2260,7 @@ impl Lenny {
     }
 }
 
-impl eframe::App for Lenny {
+impl eframe::App for Yul {
     fn on_exit(&mut self) {
         if self.restart_on_exit {
             crate::updater::restart();
@@ -2417,7 +2418,7 @@ pub fn fmt_age(unix_secs: u64) -> String {
 
 /// KI-Schalter in der Leiste (Aus → Lokal → Web). `true` = angeklickt.
 fn ai_switch(ui: &mut egui::Ui, settings: &Settings) -> bool {
-    use lenny_core::AiMode;
+    use yul_core::AiMode;
     let tip = match settings.ai_mode {
         AiMode::Off => "KI ist aus – es läuft kein Modell. Klick: Lokal",
         AiMode::Local => "KI lokal – Seiteninhalte bleiben auf diesem Rechner. Klick: Web",
@@ -2441,12 +2442,22 @@ fn setup_style(ctx: &egui::Context) {
     });
 }
 
+/// Profilordner (`%LOCALAPPDATA%\Yul\data`); ein altes Lenny-Profil wird übernommen
+/// (siehe [`yul_core::profile::migrate`]).
+fn profile_dir() -> Option<PathBuf> {
+    let new = directories::ProjectDirs::from("", "", "Yul")?.data_local_dir().to_path_buf();
+    match directories::ProjectDirs::from("", "", "Lenny") {
+        Some(old) => Some(yul_core::profile::migrate(old.data_local_dir(), &new)),
+        None => Some(new),
+    }
+}
+
 fn data_dir() -> PathBuf {
-    // LENNY_DATA_DIR: eigenes Profil, z. B. für Tests neben dem normalen.
-    let dir = std::env::var_os("LENNY_DATA_DIR")
+    // YUL_DATA_DIR: eigenes Profil, z. B. für Tests neben dem normalen.
+    let dir = std::env::var_os("YUL_DATA_DIR")
         .map(PathBuf::from)
-        .or_else(|| directories::ProjectDirs::from("", "", "Lenny").map(|d| d.data_local_dir().to_path_buf()))
-        .unwrap_or_else(|| std::env::temp_dir().join("Lenny"));
+        .or_else(profile_dir)
+        .unwrap_or_else(|| std::env::temp_dir().join("Yul"));
     if let Err(e) = std::fs::create_dir_all(&dir) {
         log::error!("Datenordner {} anlegen: {e}", dir.display());
     }

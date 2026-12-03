@@ -14,11 +14,11 @@ use serde::Deserialize;
 
 use crate::store::Store;
 
-/// Läuft beim Dokumentstart im Hauptframe: stellt `__lennyState`/`__lennyRestore` bereit.
+/// Läuft beim Dokumentstart im Hauptframe: stellt `__yulState`/`__yulRestore` bereit.
 pub const SNAPSHOT_JS: &str = include_str!("snapshot.js");
 
 /// Ausdruck, der den Seitenzustand als JSON-String liefert.
-pub const CAPTURE_JS: &str = "(window.__lennyState ? window.__lennyState() : \
+pub const CAPTURE_JS: &str = "(window.__yulState ? window.__yulState() : \
      JSON.stringify({x: scrollX, y: scrollY, w: innerWidth, h: innerHeight, title: document.title}))";
 
 /// Höchstens so viele Seiten bleiben gleichzeitig live im Hintergrund.
@@ -53,7 +53,7 @@ impl Snapshot {
     pub fn restore_script(&self) -> String {
         let forms: serde_json::Value = serde_json::from_str(&self.forms).unwrap_or(serde_json::Value::Null);
         let state = serde_json::json!({ "x": self.scroll_x, "y": self.scroll_y, "forms": forms });
-        format!("window.__lennyRestore && window.__lennyRestore({state});")
+        format!("window.__yulRestore && window.__yulRestore({state});")
     }
 
     pub fn host(&self) -> &str {
@@ -275,7 +275,7 @@ mod tests {
 
     #[test]
     fn files_and_expiry() -> Result<()> {
-        let dir = std::env::temp_dir().join(format!("lenny-snap-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("yul-snap-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let files = SnapshotFiles::new(&dir)?;
         let store = Store::open_in_memory()?;

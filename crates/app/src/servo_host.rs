@@ -1,7 +1,7 @@
-//! Engine A: Servo in einem eigenen Prozess (`lenny-servo.exe`, Quellcode in `servo-host/`).
+//! Engine A: Servo in einem eigenen Prozess (`yul-servo.exe`, Quellcode in `servo-host/`).
 //!
-//! Lenny startet den Prozess beim ersten Bedarf und spricht mit ihm über stdin/stdout
-//! (eine JSON-Nachricht pro Zeile). Jede Ansicht ist dort ein Kindfenster des Lenny-Fensters.
+//! Yul startet den Prozess beim ersten Bedarf und spricht mit ihm über stdin/stdout
+//! (eine JSON-Nachricht pro Zeile). Jede Ansicht ist dort ein Kindfenster des Yul-Fensters.
 //! Ein Lese-Thread übersetzt die Antworten in [`EngineEvent`]s. Endet der Prozess (Absturz),
 //! meldet er [`EngineEvent::Crashed`] für Ansicht 0 – der Router schaltet dann auf Engine B.
 
@@ -19,23 +19,23 @@ use anyhow::{Context as _, Result};
 use base64::Engine as _;
 use serde_json::{Value, json};
 
-use lenny_core::compiler::{Compiler, PageStats, SessionStats};
-use lenny_core::cookies::{Cookie, SameSite};
-use lenny_core::snapshot::{CAPTURE_JS, PageState, THUMB_WIDTH};
+use yul_core::compiler::{Compiler, PageStats, SessionStats};
+use yul_core::cookies::{Cookie, SameSite};
+use yul_core::snapshot::{CAPTURE_JS, PageState, THUMB_WIDTH};
 
 use crate::engine::{Capture, EngineEvent, Events, ViewId};
 
 /// Ansicht 0 = der ganze Servo-Prozess (z. B. bei einem Absturz).
 pub const HOST_VIEW: ViewId = 0;
 
-/// Sucht `lenny-servo.exe`: `LENNY_SERVO` oder `servo\lenny-servo.exe` neben Lenny.
+/// Sucht `yul-servo.exe`: `YUL_SERVO` oder `servo\yul-servo.exe` neben Yul.
 pub fn find_exe() -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os("LENNY_SERVO").map(PathBuf::from)
+    if let Some(p) = std::env::var_os("YUL_SERVO").map(PathBuf::from)
         && p.is_file()
     {
         return Some(p);
     }
-    let p = std::env::current_exe().ok()?.parent()?.join("servo").join("lenny-servo.exe");
+    let p = std::env::current_exe().ok()?.parent()?.join("servo").join("yul-servo.exe");
     p.is_file().then_some(p)
 }
 
@@ -61,7 +61,7 @@ pub struct ServoHost {
 }
 
 impl ServoHost {
-    /// Startet den Prozess. `parent` ist das Fenster-Handle (HWND) des Lenny-Fensters.
+    /// Startet den Prozess. `parent` ist das Fenster-Handle (HWND) des Yul-Fensters.
     pub fn spawn(
         exe: &Path,
         parent: isize,
@@ -93,7 +93,7 @@ impl ServoHost {
 
         let (a, j) = (alive.clone(), jobs.clone());
         std::thread::Builder::new()
-            .name("lenny-servo-out".into())
+            .name("yul-servo-out".into())
             .spawn(move || read_events(BufReader::new(stdout), &events, &repaint, &j, &a))
             .context("Lese-Thread")?;
 
@@ -111,9 +111,9 @@ impl ServoHost {
         Ok(host)
     }
 
-    /// Gleicht den Seiten-Compiler im Servo-Prozess mit Lennys Einstellungen ab: an/aus,
+    /// Gleicht den Seiten-Compiler im Servo-Prozess mit Yuls Einstellungen ab: an/aus,
     /// Skript-Budget, „vollständig laden“-Domains und die Filter-Engine (der Prozess liest
-    /// Lennys Engine-Cache aus `filters`, sobald eine neue gebaut ist). Billig genug für
+    /// Yuls Engine-Cache aus `filters`, sobald eine neue gebaut ist). Billig genug für
     /// jeden Frame – gesendet wird nur bei Änderungen.
     pub fn sync_compiler(&self, c: &Compiler, filters: &Path) {
         let msg = json!({
@@ -181,7 +181,7 @@ impl Drop for ServoHost {
     }
 }
 
-/// Eine Lenny-Ansicht in Servo.
+/// Eine Yul-Ansicht in Servo.
 pub struct ServoView {
     id: ViewId,
     host: Rc<ServoHost>,

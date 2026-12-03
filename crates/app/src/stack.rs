@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 
 use egui::{Color32, ColorImage, Key, Modifiers, RichText, TextureHandle, TextureOptions};
-use lenny_core::snapshot::{LiveReason, SnapshotFiles};
-use lenny_core::{Snapshot, Store};
+use yul_core::snapshot::{LiveReason, SnapshotFiles};
+use yul_core::{Snapshot, Store};
 
 const CARD_W: f32 = 250.0;
 const IMG_H: f32 = 150.0;
@@ -60,7 +60,7 @@ impl Stack {
             exclude,
             thumbs: HashMap::new(),
             rx: None,
-            focus_id: egui::Id::unique("lenny-stack-filter"),
+            focus_id: egui::Id::unique("yul-stack-filter"),
         };
         s.refresh(store);
         s
@@ -92,7 +92,7 @@ impl Stack {
         }
         let (tx, rx) = mpsc::channel();
         let ctx2 = ctx.clone();
-        let spawned = std::thread::Builder::new().name("lenny-thumbs".into()).spawn(move || {
+        let spawned = std::thread::Builder::new().name("yul-thumbs".into()).spawn(move || {
             for (id, thumb, full) in jobs {
                 // Ohne Vorschaubild tut es zur Not der große Screenshot.
                 let img = std::fs::read(&thumb)

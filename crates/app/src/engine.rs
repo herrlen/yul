@@ -1,6 +1,6 @@
 //! Engine B: System-WebView über `wry` (WebView2 unter Windows, WKWebView unter macOS).
 //!
-//! Jede WebView wird als Kindfenster in das Lenny-Fenster eingebettet; egui zeichnet nur
+//! Jede WebView wird als Kindfenster in das Yul-Fenster eingebettet; egui zeichnet nur
 //! die Leiste darüber. Normalerweise gibt es genau eine; live geparkte Seiten (Audio,
 //! WebSocket, ungespeicherte Eingaben) behalten ihre eigene, unsichtbare WebView.
 //! Ereignisse laufen mit der Kennung der WebView über einen Kanal zurück in die App.
@@ -15,14 +15,14 @@ use wry::dpi::{LogicalPosition, LogicalSize};
 use wry::raw_window_handle::{HandleError, HasWindowHandle, RawWindowHandle, WindowHandle};
 use wry::{NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder};
 
-use lenny_core::compiler::{self, Compiler};
-use lenny_core::cookies::Cookie;
-use lenny_core::router::{EngineKind, HEALTH_JS};
-use lenny_core::snapshot::{PageState, SNAPSHOT_JS};
+use yul_core::compiler::{self, Compiler};
+use yul_core::cookies::Cookie;
+use yul_core::router::{EngineKind, HEALTH_JS};
+use yul_core::snapshot::{PageState, SNAPSHOT_JS};
 
 use crate::keys::Action;
 
-pub use lenny_core::compiler::ViewId;
+pub use yul_core::compiler::ViewId;
 
 /// Ereignisse, die eine WebView an die Shell meldet.
 #[derive(Debug)]
@@ -30,7 +30,7 @@ pub enum EngineEvent {
     LoadStarted(String),
     LoadFinished(String),
     Title(String),
-    /// Seite wollte ein neues Fenster öffnen. Lenny hat keine Tabs: wir laden die URL selbst.
+    /// Seite wollte ein neues Fenster öffnen. Yul hat keine Tabs: wir laden die URL selbst.
     OpenUrl(String),
     /// Tastenkürzel, das innerhalb der Seite gedrückt wurde.
     Shortcut(Action),
@@ -53,7 +53,7 @@ pub enum EngineEvent {
     Hover(String),
     /// Links im sichtbaren Bereich (Live-Signal).
     Links(Vec<String>),
-    /// Die Seite wollte zu einer vorgeladenen URL – Navigation abgebrochen, Lenny schaltet um.
+    /// Die Seite wollte zu einer vorgeladenen URL – Navigation abgebrochen, Yul schaltet um.
     UsePrerender(String),
 }
 
@@ -109,7 +109,7 @@ pub struct Capture {
     pub took: Duration,
 }
 
-/// Fängt Lenny-Tastenkürzel ab, solange die Seite den Fokus hat, und meldet sie per IPC.
+/// Fängt Yul-Tastenkürzel ab, solange die Seite den Fokus hat, und meldet sie per IPC.
 const SHORTCUT_SCRIPT: &str = r#"
 (() => {
   window.addEventListener('keydown', (e) => {
@@ -129,7 +129,7 @@ const SHORTCUT_SCRIPT: &str = r#"
 })();
 "#;
 
-/// Fenster-Handle des Lenny-Fensters, damit später weitere WebViews angelegt werden können.
+/// Fenster-Handle des Yul-Fensters, damit später weitere WebViews angelegt werden können.
 #[derive(Clone, Copy)]
 pub struct Parent(RawWindowHandle);
 
@@ -146,7 +146,7 @@ impl Parent {
         }
     }
 
-    /// Holt den Tastaturfokus ins Lenny-Fenster zurück (z. B. aus dem Servo-Kindfenster).
+    /// Holt den Tastaturfokus ins Yul-Fenster zurück (z. B. aus dem Servo-Kindfenster).
     pub fn focus(&self) {
         #[cfg(windows)]
         if let Some(h) = self.hwnd() {
@@ -175,7 +175,7 @@ pub struct Shared {
 
 pub struct WebEngine {
     pub id: ViewId,
-    /// Engine A ist Servo (eigener Prozess); ohne `lenny-servo.exe` optional eine WebView2
+    /// Engine A ist Servo (eigener Prozess); ohne `yul-servo.exe` optional eine WebView2
     /// mit eigenem, isoliertem Profil als Platzhalter.
     pub kind: EngineKind,
     backend: Backend,
@@ -303,11 +303,11 @@ impl WebEngine {
         };
         let s = send.clone();
         let on_title = move |title: String| s(EngineEvent::Title(title));
-        // Sprung zu einer vorgeladenen Seite: abbrechen, Lenny blendet die fertige Seite ein.
+        // Sprung zu einer vorgeladenen Seite: abbrechen, Yul blendet die fertige Seite ein.
         // Die vorgeladene Ansicht selbst darf ihre URL natürlich laden.
         let (s, pool) = (send.clone(), shared.pool.clone());
         let on_navigate = move |url: String| -> bool {
-            let key = lenny_core::predict::normalize(&url);
+            let key = yul_core::predict::normalize(&url);
             match pool.try_borrow().ok().and_then(|p| p.get(&key).copied()) {
                 Some(v) if v != id => {
                     s(EngineEvent::UsePrerender(url));
@@ -365,7 +365,7 @@ impl WebEngine {
         #[cfg(windows)]
         let builder = {
             use wry::WebViewBuilderExtWindows;
-            // Browser-Kürzel wie Strg+J (Downloads) oder Strg+P bleiben aktiv, Lenny-eigene
+            // Browser-Kürzel wie Strg+J (Downloads) oder Strg+P bleiben aktiv, Yul-eigene
             // Kürzel werden per Skript vorher abgefangen.
             builder.with_browser_accelerator_keys(true)
         };
@@ -501,7 +501,7 @@ impl WebEngine {
         }
     }
 
-    /// Gibt den Tastaturfokus an das Lenny-Fenster (egui) zurück.
+    /// Gibt den Tastaturfokus an das Yul-Fenster (egui) zurück.
     pub fn focus_shell(&self, parent: Option<Parent>) {
         match &self.backend {
             Backend::Wry(v) => drop(v.focus_parent()),
@@ -545,6 +545,6 @@ impl WebEngine {
     }
 }
 
-/// Leere Startseite – lädt sofort, passt zum dunklen Lenny-Design.
-const BLANK_PAGE: &str = "<!doctype html><meta charset=utf-8><title>Lenny</title>\
+/// Leere Startseite – lädt sofort, passt zum dunklen Yul-Design.
+const BLANK_PAGE: &str = "<!doctype html><meta charset=utf-8><title>Yul</title>\
 <style>html{background:#1b1b1b;color-scheme:dark}</style>";

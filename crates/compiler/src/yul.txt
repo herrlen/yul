@@ -1,5 +1,5 @@
 [Adblock Plus 2.0]
-! Title: Lenny
+! Title: Yul
 ! Eigene Ergänzungen zu EasyList/EasyPrivacy. Nur Drittanbieter, nur reine Tracker.
 ! Session-Recorder
 ||hotjar.com^$third-party

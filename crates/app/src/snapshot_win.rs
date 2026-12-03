@@ -11,7 +11,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use base64::Engine as _;
-use lenny_core::snapshot::{CAPTURE_JS, PageState, THUMB_WIDTH};
+use yul_core::snapshot::{CAPTURE_JS, PageState, THUMB_WIDTH};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{CallDevToolsProtocolMethodCompletedHandler, ExecuteScriptCompletedHandler};
 use windows::core::{BOOL, HSTRING, Interface, w};

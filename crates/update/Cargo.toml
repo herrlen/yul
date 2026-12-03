@@ -1,13 +1,13 @@
 [package]
-name = "lenny-update"
+name = "yul-update"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Lenny Auto-Update: signiertes Manifest, Delta-Download, Austausch beim Start"
+description = "Yul Auto-Update: signiertes Manifest, Delta-Download, Austausch beim Start"
 
 [[bin]]
 # Werkzeug für Releases (Schlüssel erzeugen, Manifest bauen und signieren). Wird nicht ausgeliefert.
-name = "lenny-release"
+name = "yul-release"
 path = "src/bin/release.rs"
 
 [dependencies]

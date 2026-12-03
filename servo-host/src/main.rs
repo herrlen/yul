@@ -1,15 +1,15 @@
-//! lenny-servo: Servo als Engine A für Lenny, in einem eigenen Prozess.
+//! yul-servo: Servo als Engine A für Yul, in einem eigenen Prozess.
 //!
-//! Lenny startet diesen Prozess einmal und spricht mit ihm über stdin/stdout, eine
-//! JSON-Nachricht pro Zeile. Jede Lenny-Ansicht ist hier ein randloses Kindfenster des
-//! Lenny-Fensters mit einer eigenen Servo-WebView; Eingaben (Maus, Tastatur) landen direkt
-//! in diesem Kindfenster. Stürzt Servo ab, endet nur dieser Prozess – Lenny merkt das am
+//! Yul startet diesen Prozess einmal und spricht mit ihm über stdin/stdout, eine
+//! JSON-Nachricht pro Zeile. Jede Yul-Ansicht ist hier ein randloses Kindfenster des
+//! Yul-Fensters mit einer eigenen Servo-WebView; Eingaben (Maus, Tastatur) landen direkt
+//! in diesem Kindfenster. Stürzt Servo ab, endet nur dieser Prozess – Yul merkt das am
 //! geschlossenen stdout und schaltet auf Engine B um.
 //!
-//! Befehle (Lenny → hier), Feld `t`:
+//! Befehle (Yul → hier), Feld `t`:
 //!   scripts {list}                 Init-Skripte für alle künftigen Seiten
 //!   create {id, url?, visible}     neue Ansicht
-//!   bounds {id, x, y, w, h}        Lage in physischen Pixeln relativ zum Lenny-Fenster
+//!   bounds {id, x, y, w, h}        Lage in physischen Pixeln relativ zum Yul-Fenster
 //!   visible {id, v} | focus {id} | close {id}
 //!   navigate {id, url} | back {id} | forward {id} | reload {id}
 //!   eval {id, js, req?}            mit `req` kommt das Ergebnis zurück
@@ -21,14 +21,14 @@
 //!                                  Seiten-Compiler einstellen; neue `built_at` = Engine-Cache
 //!                                  aus dem Ordner `filters` (neu) laden
 //!   clear_data | quit
-//! Ereignisse (hier → Lenny): ready, load_started, load_finished, title, open_url, ipc,
+//! Ereignisse (hier → Yul): ready, load_started, load_finished, title, open_url, ipc,
 //!   eval, cookies, cookies_set, screenshot, crashed, closed, media {id, playing},
 //!   use_prerender {id, url},
 //!   filter_stats {id, page, session}  Zahlen der Seite, Zuwachs der Sitzungssummen
 //!
-//! Der Netzwerkfilter läuft hier im Prozess (gleicher Code wie in Lenny, Crate
-//! `lenny-compiler`): jede Anfrage einer Ansicht geht durch `load_web_resource`, ohne
-//! Umweg über Lenny. Kosmetik und Consent laufen als Seiten-Skripte über IPC in Lenny.
+//! Der Netzwerkfilter läuft hier im Prozess (gleicher Code wie in Yul, Crate
+//! `yul-compiler`): jede Anfrage einer Ansicht geht durch `load_web_resource`, ohne
+//! Umweg über Yul. Kosmetik und Consent laufen als Seiten-Skripte über IPC in Yul.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -50,7 +50,7 @@ use std::sync::Mutex;
 use base64::Engine as _;
 use content_security_policy::Destination;
 use euclid::{Point2D, Scale};
-use lenny_compiler::{Compiler, FilterEngine, ListStore, ListsInfo, ResourceType, SessionStats, ViewId};
+use yul_compiler::{Compiler, FilterEngine, ListStore, ListsInfo, ResourceType, SessionStats, ViewId};
 use raw_window_handle::{RawWindowHandle, Win32WindowHandle};
 use serde_json::{Value, json};
 use servo::{
@@ -76,16 +76,16 @@ use winit::window::{CursorIcon, Window, WindowId};
 type Pool = Rc<RefCell<HashMap<String, u64>>>;
 
 /// Präfix, mit dem `window.ipc.postMessage` über die Konsole hier ankommt.
-const IPC_PREFIX: &str = "\u{1}lenny-ipc\u{1}";
+const IPC_PREFIX: &str = "\u{1}yul-ipc\u{1}";
 
-/// Stellt `window.ipc.postMessage` bereit wie in WebView2/wry – so laufen Lennys
+/// Stellt `window.ipc.postMessage` bereit wie in WebView2/wry – so laufen Yuls
 /// Seiten-Skripte (Kürzel, Cosmetic-Filter, Health) unverändert auch in Servo.
 const IPC_POLYFILL: &str = r#"
 (() => {
   if (window.ipc) return;
   const log = console.debug.bind(console);
   Object.defineProperty(window, 'ipc', {
-    value: Object.freeze({ postMessage: (m) => log('\u0001lenny-ipc\u0001' + String(m)) }),
+    value: Object.freeze({ postMessage: (m) => log('\u0001yul-ipc\u0001' + String(m)) }),
   });
 })();
 "#;
@@ -96,11 +96,11 @@ const LINE_WIDTH: f32 = 76.0;
 
 static OUT: Mutex<()> = Mutex::new(());
 
-/// Schreibt ein Ereignis für Lenny (eine JSON-Zeile).
+/// Schreibt ein Ereignis für Yul (eine JSON-Zeile).
 fn emit(v: Value) {
     let _g = OUT.lock();
     let mut out = std::io::stdout().lock();
-    // Lenny weg = stdout zu; dann beenden wir uns beim nächsten stdin-EOF ohnehin.
+    // Yul weg = stdout zu; dann beenden wir uns beim nächsten stdin-EOF ohnehin.
     let _ = writeln!(out, "{v}");
     let _ = out.flush();
 }
@@ -109,7 +109,7 @@ enum UserEvent {
     Wake,
     Command(Value),
     StdinClosed,
-    /// Filter-Engine aus Lennys Cache, im Hintergrund geladen.
+    /// Filter-Engine aus Yuls Cache, im Hintergrund geladen.
     Filters(Box<FilterEngine>, ListsInfo),
     /// Antwort eines Dialogs (siehe `controls`).
     Control(u64, controls::Answer),
@@ -119,10 +119,10 @@ enum UserEvent {
 /// diesem Schätzwert ins Budget (WebView2: echte Content-Length).
 const SCRIPT_ESTIMATE: u64 = 30_000;
 
-/// Lennys Seiten-Compiler für alle Ansichten dieses Prozesses.
+/// Yuls Seiten-Compiler für alle Ansichten dieses Prozesses.
 struct Filter {
     comp: RefCell<Compiler>,
-    /// So weit sind die Sitzungssummen schon an Lenny gemeldet.
+    /// So weit sind die Sitzungssummen schon an Yul gemeldet.
     reported: RefCell<SessionStats>,
     /// `built_at` der geladenen (oder gerade ladenden) Engine.
     built_at: Cell<u64>,
@@ -154,7 +154,7 @@ impl Filter {
         if verdict.is_block() {
             let resp = WebResourceResponse::new(req.url.as_url().clone())
                 .status_code(http::StatusCode::FORBIDDEN)
-                .status_message(b"Blocked by Lenny".to_vec());
+                .status_message(b"Blocked by Yul".to_vec());
             load.intercept(resp).cancel();
         }
         if main || verdict.is_block() {
@@ -162,7 +162,7 @@ impl Filter {
         }
     }
 
-    /// Schickt Lenny die Zahlen der Seite in `id` (für Leiste und Debug-Panel).
+    /// Schickt Yul die Zahlen der Seite in `id` (für Leiste und Debug-Panel).
     fn report(&self, id: u64) {
         let Ok(c) = self.comp.try_borrow() else { return };
         let Some(page) = c.page_of(id as ViewId) else { return };
@@ -205,7 +205,7 @@ impl EventLoopWaker for Waker {
     }
 }
 
-/// Eine Lenny-Ansicht: Kindfenster + Servo-WebView.
+/// Eine Yul-Ansicht: Kindfenster + Servo-WebView.
 struct View {
     id: u64,
     window: Rc<Window>,
@@ -239,7 +239,7 @@ struct ViewDelegate {
     id: u64,
     window: Rc<Window>,
     context: Rc<WindowRenderingContext>,
-    /// Zuletzt gemeldeter Ladezustand, damit Lenny jedes Ereignis nur einmal bekommt.
+    /// Zuletzt gemeldeter Ladezustand, damit Yul jedes Ereignis nur einmal bekommt.
     loading: Cell<bool>,
     /// Erste Seite fertig? Vorher verschluckt Servo `load()` – solche Ziele warten hier.
     ready: Cell<bool>,
@@ -268,7 +268,7 @@ impl ViewDelegate {
             .unwrap_or_else(|| "Diese Seite".to_owned())
     }
 
-    /// Meldet Lenny, ob Medien spielen (für „live bleiben“ beim Parken).
+    /// Meldet Yul, ob Medien spielen (für „live bleiben“ beim Parken).
     fn set_media(&self, playing: bool) {
         if self.media.replace(playing) != playing {
             emit(json!({"t": "media", "id": self.id, "playing": playing}));
@@ -278,7 +278,7 @@ impl ViewDelegate {
 
 impl WebViewDelegate for ViewDelegate {
     /// `<video>`/`<audio>` startet oder pausiert – auch in iframes. Ob mit Ton, sagt Servo
-    /// nicht; Lenny gleicht das beim Parken mit dem Seitenzustand ab.
+    /// nicht; Yul gleicht das beim Parken mit dem Seitenzustand ab.
     fn notify_media_session_event(&self, _: WebView, event: MediaSessionEvent) {
         if let MediaSessionEvent::PlaybackStateChange(state) = event {
             self.set_media(matches!(state, MediaSessionPlaybackState::Playing));
@@ -292,7 +292,7 @@ impl WebViewDelegate for ViewDelegate {
     fn notify_load_status_changed(&self, webview: WebView, status: LoadStatus) {
         let url = webview.url().map(|u| u.to_string()).unwrap_or_default();
         // Beim ersten Laden meldet Servo nicht immer `Started` – dann holen wir es nach,
-        // damit Lenny jede Seite als „gestartet → fertig“ sieht.
+        // damit Yul jede Seite als „gestartet → fertig“ sieht.
         let started = |d: &Self| {
             if !d.loading.replace(true) {
                 d.set_media(false);
@@ -349,7 +349,7 @@ impl WebViewDelegate for ViewDelegate {
         self.controls.unload(hwnd_of(&self.window), &Self::site(&webview), request);
     }
 
-    /// Sprung zu einer vorgeladenen Seite: ablehnen, Lenny blendet die fertige Ansicht ein.
+    /// Sprung zu einer vorgeladenen Seite: ablehnen, Yul blendet die fertige Ansicht ein.
     /// Die vorgeladene Ansicht selbst darf ihre URL natürlich laden.
     fn request_navigation(&self, _: WebView, request: NavigationRequest) {
         let url = request.url.as_str();
@@ -372,9 +372,9 @@ impl WebViewDelegate for ViewDelegate {
         emit(json!({"t": "closed", "id": self.id}));
     }
 
-    /// Lenny hat keine Tabs: neue Fenster (window.open, target=_blank) lädt Lenny selbst.
+    /// Yul hat keine Tabs: neue Fenster (window.open, target=_blank) lädt Yul selbst.
     /// Servo nennt die Ziel-URL erst, wenn die neue WebView navigiert – deshalb entsteht
-    /// eine unsichtbare Hilfs-WebView, deren erste URL an Lenny geht und die dann verschwindet.
+    /// eine unsichtbare Hilfs-WebView, deren erste URL an Yul geht und die dann verschwindet.
     fn request_create_new(&self, _: WebView, request: CreateNewWebViewRequest) {
         let popup = request
             .builder(self.context.clone())
@@ -402,13 +402,13 @@ struct State {
     by_window: RefCell<HashMap<WindowId, u64>>,
     filter: Rc<Filter>,
     controls: Rc<controls::Controls>,
-    /// Vorgeladene Seiten (normalisierte URL → Ansicht), von Lenny gemeldet.
+    /// Vorgeladene Seiten (normalisierte URL → Ansicht), von Yul gemeldet.
     pool: Pool,
     proxy: EventLoopProxy<UserEvent>,
 }
 
 enum App {
-    /// `early`: Befehle, die vor dem Start von Servo ankamen (Lenny sendet sofort).
+    /// `early`: Befehle, die vor dem Start von Servo ankamen (Yul sendet sofort).
     Starting { waker: Waker, parent: Option<NonZeroIsize>, profile: Option<PathBuf>, early: Vec<Value> },
     Running(Rc<State>),
 }
@@ -627,8 +627,8 @@ impl State {
         }
     }
 
-    /// Übernimmt Lennys Compiler-Einstellungen; eine neu gebaute Engine wird im Hintergrund
-    /// aus Lennys Cache gelesen (gleiche `adblock`-Version, siehe crates/compiler).
+    /// Übernimmt Yuls Compiler-Einstellungen; eine neu gebaute Engine wird im Hintergrund
+    /// aus Yuls Cache gelesen (gleiche `adblock`-Version, siehe crates/compiler).
     fn configure_filter(&self, cmd: &Value) {
         {
             let mut c = self.filter.comp.borrow_mut();
@@ -645,7 +645,7 @@ impl State {
             return;
         }
         let proxy = self.proxy.clone();
-        let spawned = std::thread::Builder::new().name("lenny-filters".into()).spawn(move || {
+        let spawned = std::thread::Builder::new().name("yul-filters".into()).spawn(move || {
             match ListStore::new(dir).ok().and_then(|s| s.load_cached()) {
                 Some((engine, info)) => drop(proxy.send_event(UserEvent::Filters(Box::new(engine), info))),
                 None => emit(json!({"t": "error", "msg": "Filter-Cache nicht lesbar"})),
@@ -660,13 +660,13 @@ impl State {
         let id = cmd["id"].as_u64().ok_or("id fehlt")?;
         let visible = cmd["visible"].as_bool().unwrap_or(true);
         let mut attrs = Window::default_attributes()
-            .with_title("Lenny – Servo")
+            .with_title("Yul – Servo")
             .with_decorations(false)
             .with_visible(false)
             .with_inner_size(PhysicalSize::new(16, 16));
         if let Some(hwnd) = self.parent {
             let raw = RawWindowHandle::Win32(Win32WindowHandle::new(hwnd));
-            // SAFETY: Lenny hält sein Fenster offen, solange es uns gibt; endet Lenny,
+            // SAFETY: Yul hält sein Fenster offen, solange es uns gibt; endet Yul,
             // schließt sich stdin und wir beenden uns.
             attrs = unsafe { attrs.with_parent_window(Some(raw)) };
         }
@@ -793,7 +793,7 @@ impl View {
     }
 }
 
-const BLANK_PAGE: &str = "data:text/html,<!doctype html><meta charset=utf-8><title>Lenny</title>\
+const BLANK_PAGE: &str = "data:text/html,<!doctype html><meta charset=utf-8><title>Yul</title>\
 <style>html{background:%231b1b1b;color-scheme:dark}</style>";
 
 fn hwnd_of(window: &Window) -> isize {
@@ -842,7 +842,7 @@ fn cookie_to_json(c: &cookie::Cookie<'static>, url: &Url) -> Value {
     })
 }
 
-/// Baut aus Lennys Cookie-JSON ein Servo-Cookie samt passender URL. `expire` = löschen.
+/// Baut aus Yuls Cookie-JSON ein Servo-Cookie samt passender URL. `expire` = löschen.
 fn cookie_from_json(v: &Value, expire: bool) -> Option<(Url, cookie::Cookie<'static>)> {
     let name = v["name"].as_str()?.to_owned();
     let domain = v["domain"].as_str()?;
@@ -934,10 +934,10 @@ fn main() {
     let event_loop = EventLoop::<UserEvent>::with_user_event().build().expect("Event-Loop");
     let proxy = event_loop.create_proxy();
 
-    // Befehle von Lenny lesen; EOF heißt: Lenny ist weg.
+    // Befehle von Yul lesen; EOF heißt: Yul ist weg.
     let p = proxy.clone();
     std::thread::Builder::new()
-        .name("lenny-stdin".into())
+        .name("yul-stdin".into())
         .spawn(move || {
             for line in std::io::stdin().lock().lines() {
                 let Ok(line) = line else { break };

@@ -1,14 +1,14 @@
-// Lenny Seiten-Compiler: kosmetische Filter (Elemente ausblenden).
-// Meldet die URL und alle CSS-Klassen/IDs an Lenny; Lenny antwortet mit passendem CSS.
+// Yul Seiten-Compiler: kosmetische Filter (Elemente ausblenden).
+// Meldet die URL und alle CSS-Klassen/IDs an Yul; Yul antwortet mit passendem CSS.
 (() => {
-  if (window.top !== window || window.__lennyHide || !window.ipc) return;
+  if (window.top !== window || window.__yulHide || !window.ipc) return;
   const send = (m) => { try { window.ipc.postMessage(m); } catch (_) {} };
 
   let sheet = null;
-  window.__lennyHide = (css) => {
+  window.__yulHide = (css) => {
     if (!sheet) {
       sheet = document.createElement('style');
-      sheet.id = '__lenny-hide';
+      sheet.id = '__yul-hide';
       (document.head || document.documentElement).appendChild(sheet);
     }
     sheet.appendChild(document.createTextNode(css));

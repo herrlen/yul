@@ -1,12 +1,12 @@
 [package]
-name = "lenny"
+name = "yul"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [dependencies]
-lenny-core = { path = "../core" }
-lenny-update = { path = "../update" }
+yul-core = { path = "../core" }
+yul-update = { path = "../update" }
 ureq = "3"
 anyhow.workspace = true
 log.workspace = true

@@ -1,7 +1,7 @@
-// Lenny Router: Gesundheitswerte einer Seite für die Heuristik nach dem Laden (nur Hauptframe).
-// window.__lennyHealth() -> JSON { h, text, media, err, api }
+// Yul Router: Gesundheitswerte einer Seite für die Heuristik nach dem Laden (nur Hauptframe).
+// window.__yulHealth() -> JSON { h, text, media, err, api }
 (() => {
-  if (window.top !== window || window.__lennyHealth) return;
+  if (window.top !== window || window.__yulHealth) return;
 
   // Unbehandelte Skriptfehler zählen (Ladefehler von Bildern o. Ä. zählen nicht).
   let errors = 0;
@@ -30,7 +30,7 @@
     watch('WebAuthn', navigator.credentials, 'get', publicKey);
   }
 
-  Object.defineProperty(window, '__lennyHealth', {
+  Object.defineProperty(window, '__yulHealth', {
     value: () => {
       const b = document.body;
       return JSON.stringify({

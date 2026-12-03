@@ -1,8 +1,8 @@
-// Lenny Seiten-Compiler, Stufe 2: Consent-Banner bekannter CMPs ablehnen.
+// Yul Seiten-Compiler, Stufe 2: Consent-Banner bekannter CMPs ablehnen.
 // Grundsatz: Es wird NIE zugestimmt. Nur „Ablehnen“ / „Nur notwendige“, sonst nichts.
 (() => {
-  if (window.__lennyConsent) return;
-  window.__lennyConsent = true;
+  if (window.__yulConsent) return;
+  window.__yulConsent = true;
 
   const report = (cmp, how) => {
     try { if (window.top === window && window.ipc) window.ipc.postMessage('consent:' + cmp + ':' + how); } catch (_) {}

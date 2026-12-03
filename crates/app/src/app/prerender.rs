@@ -2,7 +2,7 @@
 //! unsichtbar in einer eigenen Ansicht. Ein Sprung dorthin (Link-Klick oder Omnibox) blendet
 //! nur noch die fertige Ansicht ein.
 //!
-//! - Kandidaten: [`lenny_core::predict`] aus Verlaufsmodell + Live-Signalen.
+//! - Kandidaten: [`yul_core::predict`] aus Verlaufsmodell + Live-Signalen.
 //! - Link-Klick: der Navigations-Handler der Engine bricht den Sprung ab und meldet
 //!   [`EngineEvent::UsePrerender`](crate::engine::EngineEvent::UsePrerender).
 //! - Die bisherige Seite wird dabei wie bei der Omnibox geparkt (eigener Stapel-Eintrag):
@@ -11,10 +11,10 @@
 
 use std::time::{Duration, Instant};
 
-use lenny_core::predict::{self, Signal};
-use lenny_core::router::{EngineKind, Route};
+use yul_core::predict::{self, Signal};
+use yul_core::router::{EngineKind, Route};
 
-use super::{AUTO_CAPTURE_FIRST, Lenny, is_web, now_ms};
+use super::{AUTO_CAPTURE_FIRST, Yul, is_web, now_ms};
 use crate::engine::ViewId;
 
 /// Nicht genutzte Vorladungen werden danach verworfen.
@@ -57,7 +57,7 @@ impl PoolStats {
     }
 }
 
-impl Lenny {
+impl Yul {
     /// Wie viele Seiten gerade vorgeladen werden dürfen (0 im Sparmodus).
     pub(super) fn pool_size(&self) -> usize {
         if self.power.current().reason().is_some() {
@@ -293,7 +293,7 @@ impl Lenny {
         let Some(p) = self.page_mut(v) else { return };
         let (purl, title, loading, kind) = (p.url.clone(), p.title.clone(), p.loading, p.engine.kind);
         if kind == EngineKind::A && p.route == Route::Default && !loading {
-            p.health_at = Some(Instant::now() + lenny_core::router::CHECK_AFTER);
+            p.health_at = Some(Instant::now() + yul_core::router::CHECK_AFTER);
         }
         let page_url = if is_web(&purl) { purl } else { key };
         let id = self

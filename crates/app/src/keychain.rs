@@ -1,23 +1,26 @@
 //! Geheimnisse in der OS-Keychain.
 //!
-//! Windows: Anmeldeinformationsverwaltung (generische Einträge „Lenny/…“, nur für diesen
+//! Windows: Anmeldeinformationsverwaltung (generische Einträge „Yul/…“, nur für diesen
 //! Windows-Benutzer lesbar).
-//! - `Lenny/cookie-master-key`: Schlüssel des Cookie-Master-Stores (beim ersten Start erzeugt).
-//! - `Lenny/ai-web-key`: API-Key für den KI-Web-Modus (optional).
+//! - `Yul/cookie-master-key`: Schlüssel des Cookie-Master-Stores (beim ersten Start erzeugt).
+//! - `Yul/ai-web-key`: API-Key für den KI-Web-Modus (optional).
 
 use anyhow::Result;
-use lenny_core::cookies::{CookieVault, KEY_LEN};
+use yul_core::cookies::{CookieVault, KEY_LEN};
 
 #[cfg(windows)]
-const COOKIE_KEY: &str = "Lenny/cookie-master-key";
+const COOKIE_KEY: &str = "Yul/cookie-master-key";
 #[cfg(windows)]
-const AI_KEY: &str = "Lenny/ai-web-key";
+const AI_KEY: &str = "Yul/ai-web-key";
+/// Yul hieß früher Lenny – alte Einträge werden beim ersten Lesen übernommen.
+#[cfg(windows)]
+const OLD_PREFIX: (&str, &str) = ("Yul/", "Lenny/");
 
 /// Schlüssel lesen oder anlegen.
 pub fn cookie_key() -> Result<[u8; KEY_LEN]> {
     #[cfg(windows)]
     {
-        if let Some(blob) = win::read(COOKIE_KEY)? {
+        if let Some(blob) = win::read_migrating(COOKIE_KEY)? {
             let Ok(key) = <[u8; KEY_LEN]>::try_from(blob.as_slice()) else {
                 anyhow::bail!("Schlüssel in der Anmeldeinformationsverwaltung hat die falsche Länge");
             };
@@ -39,7 +42,7 @@ pub fn cookie_key() -> Result<[u8; KEY_LEN]> {
 pub fn ai_key() -> Option<String> {
     #[cfg(windows)]
     {
-        match win::read(AI_KEY) {
+        match win::read_migrating(AI_KEY) {
             Ok(Some(b)) => String::from_utf8(b).ok().filter(|s| !s.is_empty()),
             Ok(None) => None,
             Err(e) => {
@@ -56,7 +59,13 @@ pub fn ai_key() -> Option<String> {
 pub fn set_ai_key(key: &str) -> Result<()> {
     #[cfg(windows)]
     {
-        if key.is_empty() { win::delete(AI_KEY) } else { win::write(AI_KEY, key.as_bytes()) }
+        if key.is_empty() {
+            // Auch den alten Lenny-Eintrag, sonst käme er beim nächsten Lesen zurück.
+            win::delete(&AI_KEY.replacen(OLD_PREFIX.0, OLD_PREFIX.1, 1))?;
+            win::delete(AI_KEY)
+        } else {
+            win::write(AI_KEY, key.as_bytes())
+        }
     }
     #[cfg(not(windows))]
     {
@@ -74,6 +83,18 @@ mod win {
         CredWriteW,
     };
     use windows::core::{HSTRING, PWSTR};
+
+    /// Lesen; fehlt der Eintrag, den gleichnamigen alten Lenny-Eintrag übernehmen.
+    pub fn read_migrating(target: &str) -> Result<Option<Vec<u8>>> {
+        if let Some(b) = read(target)? {
+            return Ok(Some(b));
+        }
+        let (new, old) = super::OLD_PREFIX;
+        let Some(b) = read(&target.replacen(new, old, 1))? else { return Ok(None) };
+        write(target, &b)?;
+        log::info!("Eintrag {target} aus der Lenny-Zeit übernommen");
+        Ok(Some(b))
+    }
 
     pub fn read(target: &str) -> Result<Option<Vec<u8>>> {
         let mut cred: *mut CREDENTIALW = std::ptr::null_mut();
@@ -94,7 +115,7 @@ mod win {
 
     pub fn write(target: &str, secret: &[u8]) -> Result<()> {
         let mut name: Vec<u16> = target.encode_utf16().chain(Some(0)).collect();
-        let mut user: Vec<u16> = "Lenny".encode_utf16().chain(Some(0)).collect();
+        let mut user: Vec<u16> = "Yul".encode_utf16().chain(Some(0)).collect();
         let mut blob = secret.to_vec();
         let cred = CREDENTIALW {
             Flags: CRED_FLAGS(0),

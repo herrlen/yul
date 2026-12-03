@@ -1,9 +1,9 @@
 //! Sparmodus fürs Vorladen: bei schwachem Akku, eingeschaltetem Energiesparmodus oder einer
-//! getakteten Verbindung lädt Lenny nichts unsichtbar vor (Pool = 0).
+//! getakteten Verbindung lädt Yul nichts unsichtbar vor (Pool = 0).
 //!
 //! Geprüft wird in einem eigenen Thread alle [`INTERVAL`] – die Abfrage der Verbindungskosten
 //! kann einige Millisekunden dauern und gehört nicht in den UI-Frame.
-//! `LENNY_SAVER=battery|energy|metered` erzwingt einen Zustand (zum Testen).
+//! `YUL_SAVER=battery|energy|metered` erzwingt einen Zustand (zum Testen).
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -44,7 +44,7 @@ impl PowerWatch {
         let first = check();
         let state = Arc::new(Mutex::new(first));
         let shared = Arc::clone(&state);
-        let spawned = std::thread::Builder::new().name("lenny-power".into()).spawn(move || {
+        let spawned = std::thread::Builder::new().name("yul-power".into()).spawn(move || {
             loop {
                 std::thread::sleep(INTERVAL);
                 let now = check();
@@ -84,7 +84,7 @@ impl PowerWatch {
 }
 
 fn check() -> Saver {
-    match std::env::var("LENNY_SAVER").as_deref() {
+    match std::env::var("YUL_SAVER").as_deref() {
         Ok("battery") => return Saver::Battery(LOW_BATTERY - 1),
         Ok("energy") => return Saver::Energy,
         Ok("metered") => return Saver::Metered,

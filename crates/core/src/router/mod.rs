@@ -21,7 +21,7 @@ use crate::store::Store;
 pub const HEALTH_JS: &str = include_str!("health.js");
 /// Fragt die Werte ab; sie kommen per IPC als `health:{json}` zurück.
 pub const HEALTH_REPORT_JS: &str =
-    "window.__lennyHealth && window.ipc.postMessage('health:' + window.__lennyHealth())";
+    "window.__yulHealth && window.ipc.postMessage('health:' + window.__yulHealth())";
 /// So lange nach dem Laden in Engine A wird geprüft.
 pub const CHECK_AFTER: Duration = Duration::from_millis(1500);
 /// Ab so vielen unbehandelten Skriptfehlern gilt die Seite in Engine A als kaputt.

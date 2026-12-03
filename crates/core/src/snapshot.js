@@ -1,8 +1,8 @@
-// Lenny Snapshots: Seitenzustand sichern und wiederherstellen (nur Hauptframe).
-// - window.__lennyState()     -> JSON mit Scroll-Position, Formularfeldern, Live-Hinweisen
-// - window.__lennyRestore(s)  -> Scroll-Position und Formularfelder zurückschreiben
+// Yul Snapshots: Seitenzustand sichern und wiederherstellen (nur Hauptframe).
+// - window.__yulState()     -> JSON mit Scroll-Position, Formularfeldern, Live-Hinweisen
+// - window.__yulRestore(s)  -> Scroll-Position und Formularfelder zurückschreiben
 (() => {
-  if (window.top !== window || window.__lennyState) return;
+  if (window.top !== window || window.__yulState) return;
   const hide = (name, value) =>
     Object.defineProperty(window, name, { value, configurable: false, enumerable: false, writable: false });
 
@@ -60,7 +60,7 @@
     return all[k.i] || null;
   };
 
-  hide('__lennyState', () => {
+  hide('__yulState', () => {
     const forms = [];
     const all = fields();
     for (let i = 0; i < all.length && forms.length < 200; i++) {
@@ -98,7 +98,7 @@
     });
   });
 
-  hide('__lennyRestore', (s) => {
+  hide('__yulRestore', (s) => {
     if (!s) return;
     const all = fields();
     for (const f of s.forms || []) {

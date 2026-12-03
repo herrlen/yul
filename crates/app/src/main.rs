@@ -19,7 +19,7 @@ use std::time::Instant;
 
 fn main() -> eframe::Result {
     let t0 = Instant::now();
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("lenny=info")).init();
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("yul=info")).init();
     // Bereitliegendes Update einspielen, bevor Fenster, Profil oder Servo benutzt werden.
     if updater::apply_pending() {
         return Ok(());
@@ -27,7 +27,7 @@ fn main() -> eframe::Result {
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("Lenny")
+            .with_title("Yul")
             .with_inner_size([1280.0, 820.0])
             .with_min_inner_size([480.0, 320.0]),
         wgpu_options: wgpu_options(),
@@ -35,9 +35,9 @@ fn main() -> eframe::Result {
     };
 
     eframe::run_native(
-        "Lenny",
+        "Yul",
         options,
-        Box::new(move |cc| Ok(Box::new(app::Lenny::new(cc, t0)))),
+        Box::new(move |cc| Ok(Box::new(app::Yul::new(cc, t0)))),
     )
 }
 

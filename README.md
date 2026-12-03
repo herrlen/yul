@@ -1,27 +1,29 @@
-# Lenny
+# Yul
 
 Der schnellste und einfachste Browser. Spezifikation: [SPEC.md](SPEC.md).
 
-## Stand: Phase 4 – Servo als Engine A, Router, Cookie-Master-Store
+Yul hieß bis Dezember 2026 **Lenny**. Beim ersten Start übernimmt Yul ein altes Profil (`%LOCALAPPDATA%\Lenny` → `%LOCALAPPDATA%\Yul`, `lenny.db` → `yul.db`) und die Einträge `Lenny/…` aus der Windows-Anmeldeinformationsverwaltung; alte `*.lenny-old`-Dateien räumt der Updater weg.
+
+## Stand: Phase 6 – KI mit Schalter (Phasen 1–5 fertig)
 
 ### Phase 1: Shell
 - Fenster (winit/eframe) mit egui-Leiste auf wgpu (unter Windows DX12)
 - Omnibox: URL, Suche oder `?`-Frage (ohne KI wird die Frage als Suche ausgeführt), Vorschläge aus dem Verlauf (↑/↓, Enter)
 - Engine B: System-WebView über `wry` (WebView2), als Kindfenster eingebettet
-- SQLite (`rusqlite`, gebündelt): Verlauf, Einstellungen, Ausnahmen in `%LOCALAPPDATA%\Lenny\data\lenny.db`
+- SQLite (`rusqlite`, gebündelt): Verlauf, Einstellungen, Ausnahmen in `%LOCALAPPDATA%\Yul\data\yul.db`
 - Einstellungen (`Strg+,`), Debug-Panel (`Strg+Shift+D`)
 
 ### Phase 2: Seiten-Compiler
-- **Stufe 1 – Netzwerk-Filter:** EasyList, EasyPrivacy, EasyList Cookie List (Nachfolger von Fanboy Cookie Monster), EasyList Germany und eine eigene Lenny-Liste. Die Listen werden zur Laufzeit geladen, mit `adblock` (Brave) kompiliert und als Engine-Cache gespeichert (ca. 168.000 Regeln: Kompilieren ca. 120 ms, Laden aus dem Cache ca. 5 ms). Aktualisierung 1× täglich im Hintergrund oder per Knopf in den Einstellungen. Unter Windows greift `WebResourceRequested` für alle Requests, auch aus iframes und Workern. Die Seite selbst wird nie blockiert.
-- **Kosmetische Filter:** Seitenspezifische und generische Ausblende-Regeln (`##`). Ein Skript meldet die Klassen und IDs der Seite, Lenny antwortet mit passendem CSS.
-- **Stufe 2 – Consent-Banner:** Erkennt OneTrust, Cookiebot, Usercentrics (v2/v3), Didomi, consentmanager, Sourcepoint, Borlabs, Klaro, CookieYes, Complianz, iubenda und CookieFirst und klickt **nur „Ablehnen“**. Zugestimmt wird nie. Gibt es keine Ablehnen-Option („Pay or OK“), tut Lenny nichts.
+- **Stufe 1 – Netzwerk-Filter:** EasyList, EasyPrivacy, EasyList Cookie List (Nachfolger von Fanboy Cookie Monster), EasyList Germany und eine eigene Yul-Liste. Die Listen werden zur Laufzeit geladen, mit `adblock` (Brave) kompiliert und als Engine-Cache gespeichert (ca. 168.000 Regeln: Kompilieren ca. 120 ms, Laden aus dem Cache ca. 5 ms). Aktualisierung 1× täglich im Hintergrund oder per Knopf in den Einstellungen. Unter Windows greift `WebResourceRequested` für alle Requests, auch aus iframes und Workern. Die Seite selbst wird nie blockiert.
+- **Kosmetische Filter:** Seitenspezifische und generische Ausblende-Regeln (`##`). Ein Skript meldet die Klassen und IDs der Seite, Yul antwortet mit passendem CSS.
+- **Stufe 2 – Consent-Banner:** Erkennt OneTrust, Cookiebot, Usercentrics (v2/v3), Didomi, consentmanager, Sourcepoint, Borlabs, Klaro, CookieYes, Complianz, iubenda und CookieFirst und klickt **nur „Ablehnen“**. Zugestimmt wird nie. Gibt es keine Ablehnen-Option („Pay or OK“), tut Yul nichts.
 - **Stufe 3 – Skript-Budget:** max. 500 KB Drittanbieter-JS pro Seite (einstellbar). Darüber werden weitere Drittanbieter-Skripte blockiert. Erstanbieter-Skripte nie, auch nicht die eigenen CDNs des Betreibers (z. B. `chefkoch-cdn.de` für `chefkoch.de`).
 - **Schild in der Leiste** („Filter 12“): Blockiert-Zähler, Details per Tooltip. **Klick = „Diese Seite vollständig laden“** für die ganze Domain (Filter, Kosmetik, Consent und Budget aus), die Seite wird neu geladen. Ausnahmen lassen sich in den Einstellungen verwalten.
 - **Debug-Panel:** Requests, Drittanbieter, blockiert (Filter/Budget), eingesparte KB (geschätzt), geladenes Drittanbieter-JS, Kosmetik-Regeln, abgelehnte Banner – je Seite und Sitzung.
 
 ### Phase 3: Snapshots statt Tabs
 - **Parken:** Wer über die Omnibox, ein Popup oder den Stapel woanders hingeht, parkt die aktuelle Seite. Ein Eintrag im Stapel entspricht einem „Tab“; Link-Klicks innerhalb einer Seite bleiben im selben Eintrag. Es gibt kein „Tab schließen“.
-- **Ein Snapshot speichert:** URL, Titel, Favicon-Adresse, Scroll-Position, Formularfelder und Engine (B) in SQLite, dazu den Viewport als WebP und ein Vorschaubild (`%LOCALAPPDATA%\Lenny\data\snapshots`). Die Bilder liefert WebView2 direkt als WebP (DevTools `Page.captureScreenshot`).
+- **Ein Snapshot speichert:** URL, Titel, Favicon-Adresse, Scroll-Position, Formularfelder und Engine (B) in SQLite, dazu den Viewport als WebP und ein Vorschaubild (`%LOCALAPPDATA%\Yul\data\snapshots`). Die Bilder liefert WebView2 direkt als WebP (DevTools `Page.captureScreenshot`).
 - **Formularfelder:** Gesichert werden nur Felder, die der Nutzer selbst bearbeitet hat. Passwort-, Kreditkarten- und Einmalcode-Felder werden nie gesichert. Was die Seite selbst per Skript setzt (z. B. Einstellungs-Schalter), wird weder gesichert noch überschrieben.
 - **Stapel (`Strg+K` oder Knopf „Stapel“):** Raster aller geparkten Seiten mit Vorschaubild, Titel, Domain und Alter. Tippen filtert nach Titel/Adresse, Pfeiltasten + Enter öffnen. Der Stapel öffnet sofort; die Seite bleibt nur noch ca. 150 ms sichtbar, bis ihr Screenshot fertig ist.
 - **Wiederherstellen:**
@@ -35,14 +37,14 @@ Der schnellste und einfachste Browser. Spezifikation: [SPEC.md](SPEC.md).
 - **Altern:** Geparkte Seiten, die 7 Tage nicht angesehen wurden, verschwinden aus dem Stapel (der Verlauf bleibt). „Stapel leeren“ steht in den Einstellungen.
 
 ### Phase 4: Servo als Engine A, Engine-Router und Cookie-Master-Store
-- **Servo läuft in einem eigenen Prozess** (`servo\lenny-servo.exe` neben `lenny.exe`, Quellcode in `servo-host/`). Jede A-Seite ist dort ein Kindfenster des Lenny-Fensters; Maus und Tastatur gehen direkt an Servo. Lenny und der Prozess sprechen über stdin/stdout (eine JSON-Nachricht pro Zeile).
-  - Warum nicht im selben Prozess: Servo ist groß und jung. Ein Absturz reißt so nur Engine A mit, Lenny bleibt stehen und lädt die Seite in Engine B. Außerdem baut Lenny selbst weiter per Docker; nur der Servo-Teil braucht MSVC.
-  - Lennys Seiten-Skripte (Kürzel, kosmetische Filter, Snapshot-Zustand, Health) laufen unverändert auch in Servo. `window.ipc.postMessage` wird dort über die Konsole nachgebildet.
-  - **Netzwerk-Filter und Skript-Budget auch in Servo:** Der Servo-Prozess filtert jede Anfrage selbst (`WebViewDelegate::load_web_resource`) mit demselben Code wie Engine B (Crate `crates/compiler`). Die Engine liest er aus Lennys Cache (`data\filters`); Einstellungen, „vollständig laden“-Ausnahmen und neue Filterstände schickt Lenny bei jeder Änderung. Die Zahlen gehen zurück an Lenny (Schild in der Leiste, Debug-Panel). Blockierte Anfragen enden für die Seite als Netzwerkfehler.
-  - **Dialoge und Menüs in Servo** erscheinen als echte Windows-Fenster über der Seite: `alert`/`confirm`/`prompt` (Titel „<Domain> meldet“, damit sie nicht wie Lenny selbst aussehen), „Seite verlassen?“, Dateiauswahl, Auswahllisten (`<select>`) und das Rechtsklick-Menü (Zurück, Kopieren, Einfügen, Link-Adresse kopieren …). Lenny kann sie nicht selbst zeichnen, weil das Servo-Fenster über der Shell liegt.
+- **Servo läuft in einem eigenen Prozess** (`servo\yul-servo.exe` neben `yul.exe`, Quellcode in `servo-host/`). Jede A-Seite ist dort ein Kindfenster des Yul-Fensters; Maus und Tastatur gehen direkt an Servo. Yul und der Prozess sprechen über stdin/stdout (eine JSON-Nachricht pro Zeile).
+  - Warum nicht im selben Prozess: Servo ist groß und jung. Ein Absturz reißt so nur Engine A mit, Yul bleibt stehen und lädt die Seite in Engine B. Außerdem baut Yul selbst weiter per Docker; nur der Servo-Teil braucht MSVC.
+  - Yuls Seiten-Skripte (Kürzel, kosmetische Filter, Snapshot-Zustand, Health) laufen unverändert auch in Servo. `window.ipc.postMessage` wird dort über die Konsole nachgebildet.
+  - **Netzwerk-Filter und Skript-Budget auch in Servo:** Der Servo-Prozess filtert jede Anfrage selbst (`WebViewDelegate::load_web_resource`) mit demselben Code wie Engine B (Crate `crates/compiler`). Die Engine liest er aus Yuls Cache (`data\filters`); Einstellungen, „vollständig laden“-Ausnahmen und neue Filterstände schickt Yul bei jeder Änderung. Die Zahlen gehen zurück an Yul (Schild in der Leiste, Debug-Panel). Blockierte Anfragen enden für die Seite als Netzwerkfehler.
+  - **Dialoge und Menüs in Servo** erscheinen als echte Windows-Fenster über der Seite: `alert`/`confirm`/`prompt` (Titel „<Domain> meldet“, damit sie nicht wie Yul selbst aussehen), „Seite verlassen?“, Dateiauswahl, Auswahllisten (`<select>`) und das Rechtsklick-Menü (Zurück, Kopieren, Einfügen, Link-Adresse kopieren …). Yul kann sie nicht selbst zeichnen, weil das Servo-Fenster über der Shell liegt.
   - Snapshots, Cookie-Lesen/-Setzen, Vor/Zurück, Neu laden und Popups (`window.open` → neuer Stapel-Eintrag) gehen in beiden Engines.
   - Servo-Profil (Cookies) in `data\servo`.
-- **Ohne `lenny-servo.exe`** geht alles an Engine B. Zum Testen ohne Servo gibt es im Debug-Panel weiterhin den **Platzhalter**: eine zweite WebView2 mit eigenem Profil (`data\webview-a`).
+- **Ohne `yul-servo.exe`** geht alles an Engine B. Zum Testen ohne Servo gibt es im Debug-Panel weiterhin den **Platzhalter**: eine zweite WebView2 mit eigenem Profil (`data\webview-a`).
 - **Router** (`crates/core/src/router`):
   1. Lernliste
   2. Kompat-Liste (`compat.json`: Google Docs, Office, Streaming mit DRM, Banken u. a.; eine `compat.json` im Datenordner ergänzt sie)
@@ -56,12 +58,12 @@ Der schnellste und einfachste Browser. Spezifikation: [SPEC.md](SPEC.md).
 
   Der Wechsel geschieht automatisch, die Domain kommt auf die Lernliste, und das Schild in der Leiste wird orange.
 - **`Strg+E` oder Klick auf das Schild A/B:** Die Seite wird in der anderen Engine neu geladen, mit Screenshot-Überblendung, Scroll-Position und Formularen. Die Wahl wird für die Domain gemerkt.
-- **Cookie-Master-Store:** Vor jedem Engine-Wechsel (Strg+E, Heuristik, oder eine Navigation, die in der anderen Engine landet) liest Lenny alle Cookies der Ziel-Domain aus der bisherigen Engine (`ICoreWebView2CookieManager`), legt sie im Master-Store ab und setzt sie in der Ziel-Engine, bevor die Seite lädt.
+- **Cookie-Master-Store:** Vor jedem Engine-Wechsel (Strg+E, Heuristik, oder eine Navigation, die in der anderen Engine landet) liest Yul alle Cookies der Ziel-Domain aus der bisherigen Engine (`ICoreWebView2CookieManager`), legt sie im Master-Store ab und setzt sie in der Ziel-Engine, bevor die Seite lädt.
   - Gelöschte Cookies (Abmelden) werden in der Ziel-Engine ebenfalls gelöscht.
   - Die Werte liegen AES-256-GCM-verschlüsselt in SQLite, Name/Domain/Pfad als zusätzliche Authentifizierung.
-  - Der Schlüssel steht in der Windows-Anmeldeinformationsverwaltung (`Lenny/cookie-master-key`).
+  - Der Schlüssel steht in der Windows-Anmeldeinformationsverwaltung (`Yul/cookie-master-key`).
   - Sitzungs-Cookies werden beim Start verworfen.
-- **Absturz von Servo:** Lenny merkt es am geschlossenen Prozess, lädt die sichtbare Seite sofort in B (Schild orange, „Engine A abgestürzt“) und merkt sich die Domain. Die nächste A-Seite startet Servo neu.
+- **Absturz von Servo:** Yul merkt es am geschlossenen Prozess, lädt die sichtbare Seite sofort in B (Schild orange, „Engine A abgestürzt“) und merkt sich die Domain. Die nächste A-Seite startet Servo neu.
 - **Getestet:**
   - Mit Servo: Ein Cookie, das eine Seite in Servo setzt, kommt nach `Strg+E` in WebView2 beim Server an, und zurück in Servo ebenso. Health-Check und Snapshot (ca. 20 ms) laufen in Servo. Servo-Prozess hart beendet → Seite steht innerhalb einer Sekunde in B.
   - Mit dem Platzhalter: In B gelöschte Cookies sind nach dem Zurückwechseln auch in A weg; eine leere Seite wechselt nach 1,5 s automatisch nach B; `netflix.com` landet direkt in B.
@@ -79,76 +81,76 @@ Der schnellste und einfachste Browser. Spezifikation: [SPEC.md](SPEC.md).
 | `?` + Frage in der Omnibox | Frage zur aktuellen Seite (KI) |
 
 ### Phase 5: Vorladen
-- **Vorhersage** (`crates/core/src/predict.rs`, immer lokal, kein LLM): Lenny lernt aus dem eigenen Verlauf, von welcher Domain es zu welcher Tageszeit (Nacht/Morgen/Mittag/Abend) wohin geht (Tabelle `transitions`; „Verlauf löschen“ leert sie mit). Dazu Live-Signale: Maus > 150 ms über einem Link (0,6), Link im sichtbaren Bereich (0,15), bester Omnibox-Vorschlag (0,6).
+- **Vorhersage** (`crates/core/src/predict.rs`, immer lokal, kein LLM): Yul lernt aus dem eigenen Verlauf, von welcher Domain es zu welcher Tageszeit (Nacht/Morgen/Mittag/Abend) wohin geht (Tabelle `transitions`; „Verlauf löschen“ leert sie mit). Dazu Live-Signale: Maus > 150 ms über einem Link (0,6), Link im sichtbaren Bereich (0,15), bester Omnibox-Vorschlag (0,6).
   - Score = `1 − (1 − Modell) × (1 − Signal)`, vorgeladen ab 0,6. Abweichung von der SPEC („Modell × Signal“): sonst würde ein nie besuchter Link selbst bei langem Verharren nie vorgeladen.
   - Nie vorgeladen: Nicht-http(s), Zugangsdaten in der URL, Aktionswörter in Pfad oder Query (`logout`, `delete`, `buy`, `checkout`, `confirm`, `cart`, `warenkorb`, `kasse` …).
 - **Pool**: bis zu 2 unsichtbare Ansichten (Einstellungen → „Vorladen“, 0–4), schon in der richtigen Größe. Ungenutzte verfallen nach 30 s. Vorgeladene Seiten zählen erst als Besuch, wenn sie gezeigt werden.
-- **Einblenden**: Ein Link-Klick (oder eine JS-Navigation) zu einer vorgeladenen URL wird im Navigations-Handler der Engine abgebrochen, Lenny blendet stattdessen die fertige Ansicht ein; ebenso die Omnibox. Die bisherige Seite wird dabei wie bei der Omnibox geparkt (eigener Stapel-Eintrag). Gemessen bis zum Sichtbarschalten: ca. 9 ms (Link-Klick und Omnibox, Ziel < 16 ms). Datenbank und Schließen der alten Ansicht folgen im nächsten Frame.
-- **Sparmodus** (`crates/app/src/app/power.rs`): kein Vorladen (Pool = 0, vorhandene Vorladungen werden verworfen) bei Akkubetrieb unter 20 %, eingeschaltetem Energiesparmodus oder getakteter Verbindung (Kosten fest/variabel, Roaming, Datenlimit überschritten). Ein eigener Thread prüft alle 30 s; die Einstellungen zeigen „Gerade pausiert: …“. Zum Testen erzwingt `$env:LENNY_SAVER="battery"|"energy"|"metered"` einen Zustand.
+- **Einblenden**: Ein Link-Klick (oder eine JS-Navigation) zu einer vorgeladenen URL wird im Navigations-Handler der Engine abgebrochen, Yul blendet stattdessen die fertige Ansicht ein; ebenso die Omnibox. Die bisherige Seite wird dabei wie bei der Omnibox geparkt (eigener Stapel-Eintrag). Gemessen bis zum Sichtbarschalten: ca. 9 ms (Link-Klick und Omnibox, Ziel < 16 ms). Datenbank und Schließen der alten Ansicht folgen im nächsten Frame.
+- **Sparmodus** (`crates/app/src/app/power.rs`): kein Vorladen (Pool = 0, vorhandene Vorladungen werden verworfen) bei Akkubetrieb unter 20 %, eingeschaltetem Energiesparmodus oder getakteter Verbindung (Kosten fest/variabel, Roaming, Datenlimit überschritten). Ein eigener Thread prüft alle 30 s; die Einstellungen zeigen „Gerade pausiert: …“. Zum Testen erzwingt `$env:YUL_SAVER="battery"|"energy"|"metered"` einen Zustand.
 - Debug-Panel: Hit-Rate (Navigationen aus dem Pool / alle), letzte Einblendzeit, Zahl vorgeladener Seiten, Sparmodus.
-- **Servo (Engine A)**: Lenny meldet dem Servo-Prozess die vorgeladenen URLs (`pool`-Befehl); dessen `WebViewDelegate::request_navigation` lehnt Sprünge dorthin ab und meldet `use_prerender`. Vorgeladene Servo-Ansichten sind unsichtbare Kindfenster in richtiger Größe. Lennys Seite des Umschaltens dauert unter 1 ms; Servo zeichnet danach in seinem eigenen Prozess (nicht mitgemessen).
+- **Servo (Engine A)**: Yul meldet dem Servo-Prozess die vorgeladenen URLs (`pool`-Befehl); dessen `WebViewDelegate::request_navigation` lehnt Sprünge dorthin ab und meldet `use_prerender`. Vorgeladene Servo-Ansichten sind unsichtbare Kindfenster in richtiger Größe. Yuls Seite des Umschaltens dauert unter 1 ms; Servo zeichnet danach in seinem eigenen Prozess (nicht mitgemessen).
 
 ### Phase 6: KI mit Schalter (in Arbeit)
 Code: `crates/core/src/ai.rs` (Sperrliste, Lokal-Prüfung, Prompts, Antworten auswerten – getestet), `crates/app/src/app/ai.rs` (Anfragen, Overlay).
 - **Schalter** rechts in der Leiste (Klick: Aus → Lokal → Web) und in den Einstellungen. Anzeige: „KI aus“ durchgestrichen, „💻 KI lokal“ grün, „☁ KI Web“ blau. Standard: Aus – dann läuft kein KI-Code, kein Thread, keine Verbindung.
-- **Lokal**: OpenAI-kompatibler Endpunkt auf diesem Rechner (Standard Ollama `http://127.0.0.1:11434/v1`, LM Studio `:1234/v1`, llama.cpp-Server). Andere Adressen lehnt Lenny im Lokal-Modus ab. Modell leer = das erste, das `/models` meldet.
-- **Web**: beliebiger OpenAI-kompatibler Endpunkt (Cloud oder eigener GPU-Server), Modell, API-Key in der Windows-Anmeldeinformationsverwaltung (`Lenny/ai-web-key`). Vor dem ersten Senden (und nach jeder Änderung der Endpunkt-Adresse) ein Hinweis, was gesendet wird: Seitentext (max. 12 000 Zeichen), Titel, URL, ggf. die Frage.
+- **Lokal**: OpenAI-kompatibler Endpunkt auf diesem Rechner (Standard Ollama `http://127.0.0.1:11434/v1`, LM Studio `:1234/v1`, llama.cpp-Server). Andere Adressen lehnt Yul im Lokal-Modus ab. Modell leer = das erste, das `/models` meldet.
+- **Web**: beliebiger OpenAI-kompatibler Endpunkt (Cloud oder eigener GPU-Server), Modell, API-Key in der Windows-Anmeldeinformationsverwaltung (`Yul/ai-web-key`). Vor dem ersten Senden (und nach jeder Änderung der Endpunkt-Adresse) ein Hinweis, was gesendet wird: Seitentext (max. 12 000 Zeichen), Titel, URL, ggf. die Frage.
 - **Gesperrte Domains** (Einstellungen, eine pro Zeile, gilt für Subdomains): vorbelegt mit Banking, Gesundheit, Webmail. Dort keine KI, auch nicht lokal; ebenso nie auf Nicht-http(s)-Seiten.
 - **Zusammenfassen** (`Strg+J`): Seitentext → 5 Stichpunkte im Overlay. **Frage** (`?` am Anfang der Omnibox): knappe Antwort nur aus dem Seitentext. Der Text kommt aus dem Seitenzustand (`tx` in `snapshot.js`, `innerText`, max. 40 000 Zeichen) – in Engine A und B gleich. Denk-Abschnitte (`<think>`) werden entfernt; Anweisungen im Seitentext gelten laut Prompt als Inhalt.
 - Getestet mit einem Fake-Endpunkt auf 127.0.0.1:11434 (Servo-Seite): Zusammenfassung und Frage in ca. 1 s, Seitentext und Frage kommen im Request an.
 - Noch offen: Stapel-Suche in natürlicher Sprache (Schritt 3), Angebot, ein lokales Modell herunterzuladen (Schritt 4).
 
 ### Auto-Update
-SPEC: „Servo muss Lenny selbst aktuell halten (Auto-Update ab Phase 4 Pflicht)“. Code: `crates/update` (Logik + Werkzeug `lenny-release`), `crates/app/src/updater.rs`.
-- **Quelle**: öffentliches Repo [herrlen/lenny-releases](https://github.com/herrlen/lenny-releases) (der Quellcode liegt privat in `herrlen/lenny`). Lenny lädt `releases/latest/download/manifest.json` und `manifest.json.sig`.
-- **Signatur**: Ed25519 über die exakten Manifest-Bytes; der öffentliche Schlüssel ist in Lenny eingebaut. Ein Manifest mit falscher Signatur, unzulässigen Pfaden (`..`, Laufwerke) oder Nicht-HTTPS-URLs wird verworfen. Jede Datei wird gegen Größe und SHA-256 aus dem Manifest geprüft.
-- **Delta**: Geladen wird nur, was sich gegenüber dem Programmordner geändert hat (meist nur `lenny.exe`, ca. 21 MB statt 340 MB mit Servo). Das Manifest verweist für unveränderte Dateien auf ältere Releases – alte Releases daher nicht löschen.
-- **Ablauf**: 30 s nach dem Start, danach alle 6 h prüfen; geänderte Dateien nach `update\<version>\` neben der exe laden. Ist alles da, erscheint in der Leiste „Update“ (Klick = Neustart). Spätestens beim nächsten Start werden die Dateien vor allem anderen ausgetauscht: alte umbenennen (`*.lenny-old`, geht auch bei laufender exe), neue einsetzen, bei Fehlern alles zurück. Die alten Dateien löscht der Start danach.
-- Debug-Panel: Version und Update-Status. Zum Testen: `LENNY_NO_UPDATE` (aus), `LENNY_UPDATE_URL`, `LENNY_UPDATE_KEY`, `LENNY_UPDATE_DELAY` (Sekunden).
-- **Release veröffentlichen**: Version in `Cargo.toml` erhöhen und committen, bei Servo-Änderungen `.\servo-host\build.ps1`, dann `.\release.ps1 -Notes "…"` (baut, signiert, lädt als Entwurf hoch, veröffentlicht, setzt Git-Tag). `-DryRun` baut nur Manifest und Liste. Der private Schlüssel liegt unter `%USERPROFILE%\.lenny-release\update-signing.key` – **sichern**: ohne ihn kann keine installierte Lenny-Version mehr Updates annehmen.
-- Grenzen: kein Code-Signing der exe (SPEC Punkt 5, Windows SmartScreen warnt bei Downloads); Lenny muss in einem beschreibbaren Ordner liegen; Dateien, die ein Release nicht mehr enthält, bleiben liegen.
+SPEC: „Servo muss Yul selbst aktuell halten (Auto-Update ab Phase 4 Pflicht)“. Code: `crates/update` (Logik + Werkzeug `yul-release`), `crates/app/src/updater.rs`.
+- **Quelle**: öffentliches Repo [herrlen/yul-releases](https://github.com/herrlen/yul-releases) (der Quellcode liegt privat in `herrlen/yul`). Yul lädt `releases/latest/download/manifest.json` und `manifest.json.sig`.
+- **Signatur**: Ed25519 über die exakten Manifest-Bytes; der öffentliche Schlüssel ist in Yul eingebaut. Ein Manifest mit falscher Signatur, unzulässigen Pfaden (`..`, Laufwerke) oder Nicht-HTTPS-URLs wird verworfen. Jede Datei wird gegen Größe und SHA-256 aus dem Manifest geprüft.
+- **Delta**: Geladen wird nur, was sich gegenüber dem Programmordner geändert hat (meist nur `yul.exe`, ca. 21 MB statt 340 MB mit Servo). Das Manifest verweist für unveränderte Dateien auf ältere Releases – alte Releases daher nicht löschen.
+- **Ablauf**: 30 s nach dem Start, danach alle 6 h prüfen; geänderte Dateien nach `update\<version>\` neben der exe laden. Ist alles da, erscheint in der Leiste „Update“ (Klick = Neustart). Spätestens beim nächsten Start werden die Dateien vor allem anderen ausgetauscht: alte umbenennen (`*.yul-old`, geht auch bei laufender exe), neue einsetzen, bei Fehlern alles zurück. Die alten Dateien löscht der Start danach.
+- Debug-Panel: Version und Update-Status. Zum Testen: `YUL_NO_UPDATE` (aus), `YUL_UPDATE_URL`, `YUL_UPDATE_KEY`, `YUL_UPDATE_DELAY` (Sekunden).
+- **Release veröffentlichen**: Version in `Cargo.toml` erhöhen und committen, bei Servo-Änderungen `.\servo-host\build.ps1`, dann `.\release.ps1 -Notes "…"` (baut, signiert, lädt als Entwurf hoch, veröffentlicht, setzt Git-Tag). `-DryRun` baut nur Manifest und Liste. Der private Schlüssel liegt unter `%USERPROFILE%\.yul-release\update-signing.key` – **sichern**: ohne ihn kann keine installierte Yul-Version mehr Updates annehmen.
+- Grenzen: kein Code-Signing der exe (SPEC Punkt 5, Windows SmartScreen warnt bei Downloads); Yul muss in einem beschreibbaren Ordner liegen; Dateien, die ein Release nicht mehr enthält, bleiben liegen.
 
 ## Bauen
 
 Es ist kein lokales Rust nötig. Gebaut wird im Docker-Container (Linux) mit Cross-Compile nach `x86_64-pc-windows-gnu`.
 
 ```powershell
-.\build.ps1           # Tests + Release  ->  D:\lenny\dist\lenny.exe (+ WebView2Loader.dll)
-.\build.ps1 debug     # Debug-Build mit Konsole  ->  D:\lenny\dist\lenny-debug.exe
-.\build.ps1 test      # nur Tests von lenny-core
+.\build.ps1           # Tests + Release  ->  D:\yul\dist\yul.exe (+ WebView2Loader.dll)
+.\build.ps1 debug     # Debug-Build mit Konsole  ->  D:\yul\dist\yul-debug.exe
+.\build.ps1 test      # nur Tests von yul-core
 .\build.ps1 check     # clippy (-D warnings) für das Windows-Ziel
-.\build.ps1 tools     # lenny-release.exe (Release-Werkzeug)  ->  D:\lenny\tools
+.\build.ps1 tools     # yul-release.exe (Release-Werkzeug)  ->  D:\yul\tools
 ```
 
-`WebView2Loader.dll` muss neben der exe liegen. Der Ausgabeordner liegt bewusst außerhalb von OneDrive (OneDrive hielt dort laufende exe-Dateien fest); `$env:LENNY_DIST` setzt einen anderen. Debug-Logs: `$env:RUST_LOG="lenny=debug"; D:\lenny\dist\lenny-debug.exe`. Jede Filter-Entscheidung einzeln: `RUST_LOG=lenny_requests=debug`. Mit `$env:LENNY_DATA_DIR="C:\irgendwo"` läuft Lenny mit einem eigenen Profil, z. B. für Tests neben dem normalen.
+`WebView2Loader.dll` muss neben der exe liegen. Der Ausgabeordner liegt bewusst außerhalb von OneDrive (OneDrive hielt dort laufende exe-Dateien fest); `$env:YUL_DIST` setzt einen anderen. Debug-Logs: `$env:RUST_LOG="yul=debug"; D:\yul\dist\yul-debug.exe`. Jede Filter-Entscheidung einzeln: `RUST_LOG=yul_requests=debug`. Mit `$env:YUL_DATA_DIR="C:\irgendwo"` läuft Yul mit einem eigenen Profil, z. B. für Tests neben dem normalen.
 
-Cargo-Registry und `target/` liegen in den Docker-Volumes `lenny-cargo` und `lenny-target`, nicht im OneDrive-Ordner.
+Cargo-Registry und `target/` liegen in den Docker-Volumes `yul-cargo` und `yul-target`, nicht im OneDrive-Ordner.
 
 ### Engine A (Servo)
 
-Servo braucht MSVC und viel Platz, deshalb liegt alles dafür auf `D:\lenny` (externe Platte): Servo-Quellcode (`D:\lenny\servo`), Rust (`D:\lenny\rustup`, `D:\lenny\cargo`), Build-Ausgabe. Auf C: liegen nur Visual Studio Build Tools 2022 (C++, ATL, Windows-SDK), LLVM, CMake und Ninja.
+Servo braucht MSVC und viel Platz, deshalb liegt alles dafür auf `D:\yul` (externe Platte): Servo-Quellcode (`D:\yul\servo`), Rust (`D:\yul\rustup`, `D:\yul\cargo`), Build-Ausgabe. Auf C: liegen nur Visual Studio Build Tools 2022 (C++, ATL, Windows-SDK), LLVM, CMake und Ninja.
 
 ```powershell
-.\servo-host\build.ps1   # baut lenny-servo.exe im Servo-Workspace  ->  D:\lenny\dist\servo\ (exe + DLLs, ca. 300 MB)
+.\servo-host\build.ps1   # baut yul-servo.exe im Servo-Workspace  ->  D:\yul\dist\servo\ (exe + DLLs, ca. 300 MB)
 ```
 
-Das Skript hängt `servo-host/` per Junction als `ports\lenny-host` in den Servo-Workspace (und trägt es dort in `members` ein), damit die schon gebauten Servo-Teile wiederverwendet werden. Erster Servo-Build ca. 13 min, danach Sekunden. Die Umgebung für Servo-Builds setzt `D:\lenny\servo-env.ps1` (nur für die jeweilige Sitzung). `$env:LENNY_SERVO` kann auf eine andere `lenny-servo.exe` zeigen.
+Das Skript hängt `servo-host/` per Junction als `ports\yul-host` in den Servo-Workspace (und trägt es dort in `members` ein), damit die schon gebauten Servo-Teile wiederverwendet werden. Erster Servo-Build ca. 13 min, danach Sekunden. Die Umgebung für Servo-Builds setzt `D:\yul\servo-env.ps1` (nur für die jeweilige Sitzung). `$env:YUL_SERVO` kann auf eine andere `yul-servo.exe` zeigen.
 
 ## Aufbau
 
 ```
-crates/core            lenny-core (ohne GUI, im Container getestet)
+crates/core            yul-core (ohne GUI, im Container getestet)
   omnibox.rs           URL / Suche / Frage
   store.rs, settings.rs  SQLite (Verlauf, Einstellungen, Ausnahmen, Snapshots)
   snapshot.rs/.js      Snapshots: Seitenzustand, Live-Regeln, Bilddateien, Altern
   router/              Engine-Router: Kompat-Liste, Lernliste, Heuristik (health.js)
   cookies.rs           Cookie-Master-Store (AES-256-GCM)
-crates/compiler        lenny-compiler: Seiten-Compiler – Entscheidungen, Budget, Statistik, Kosmetik
-                       (je WebView); eigenes Crate, damit auch lenny-servo.exe es nutzt
+crates/compiler        yul-compiler: Seiten-Compiler – Entscheidungen, Budget, Statistik, Kosmetik
+                       (je WebView); eigenes Crate, damit auch yul-servo.exe es nutzt
   lists.rs             Filterlisten: Download + Update-Thread (Feature `update`), Kompilieren, Cache
   party.rs             Erst-/Drittanbieter (eTLD+1), eigene CDNs
-  consent.js, cosmetic.js, lenny.txt
-crates/app             lenny: eframe/egui-Shell
+  consent.js, cosmetic.js, yul.txt
+crates/app             yul: eframe/egui-Shell
   app.rs               Shell: Einträge, Parken/Wiederherstellen, Live-Seiten, Overlays
   engine.rs            Eine Ansicht je Kennung: wry (Engine B / Platzhalter) oder Servo, IPC
   servo_host.rs        Engine A: Servo-Prozess starten, Befehle senden, Antworten übersetzen
@@ -158,7 +160,7 @@ crates/app             lenny: eframe/egui-Shell
   cookies_win.rs       WebView2: Cookies lesen/setzen/löschen
   keychain.rs          Schlüssel in der Windows-Anmeldeinformationsverwaltung
 docker/                Build-Image (rust + mingw-w64)
-servo-host/            lenny-servo.exe: Servo-Einbettung (winit-Kindfenster, stdin/stdout-Protokoll),
+servo-host/            yul-servo.exe: Servo-Einbettung (winit-Kindfenster, stdin/stdout-Protokoll),
                        wird im Servo-Workspace gebaut (MSVC); keyutils.rs stammt aus servoshell (MPL-2.0)
   src/controls.rs      Dialoge (alert/confirm/prompt, „Seite verlassen?“), Dateiauswahl, Auswahllisten,
                        Kontextmenü als native Windows-UI, je Dialog ein eigener Thread
@@ -173,10 +175,10 @@ servo-host/            lenny-servo.exe: Servo-Einbettung (winit-Kindfenster, std
 | Engine B bereit | – | ca. 680–760 ms (startet bewusst nach dem ersten Frame und wartet kurz auf den Filter-Cache) |
 | Snapshot wiederherstellen (sichtbar) | < 50 ms | **13–36 ms** (13 ms bei Live-Seiten = nur Umschalten) |
 | Snapshot aufnehmen (Screenshot + Zustand) | – | ca. 125–190 ms, läuft schon beim Öffnen der Omnibox an |
-| RAM im Leerlauf (lenny.exe) | < 120 MB | ca. 210 MB, **über dem Ziel** (WebView2-Prozesse kommen extra) |
+| RAM im Leerlauf (yul.exe) | < 120 MB | ca. 210 MB, **über dem Ziel** (WebView2-Prozesse kommen extra) |
 | Blockierte Drittanbieter-Requests | > 40 % | **ca. 7–13 %** auf 15 großen deutschen Seiten, 62 % auf einer Seite mit normalem Cookie-Banner (siehe unten) |
 
-**Warum das 40-%-Ziel auf deutschen Top-Seiten verfehlt wird:** Die meisten großen deutschen Seiten (bild, spiegel, t-online, chip, chefkoch …) laden Werbe-Tracker erst *nach* einer Zustimmung. Lenny stimmt nie zu, und die Cookie-Liste blockiert die Consent-Skripte meist ganz. Deshalb tauchen die Tracker gar nicht erst als Requests auf. Was übrig bleibt, sind überwiegend CDNs desselben Betreibers (`img.chefkoch-cdn.de`, `a.bildstatic.de`), die per eTLD+1-Definition als Drittanbieter zählen, aber nicht blockiert werden sollen. Die Quote misst also eher „wie viel Drittanbieter-Traffic übrig bleibt“ als die Filterqualität. Blockiert werden u. a. googlesyndication, criteo, googletagmanager, bugsnag. Die Messgröße sollte bei Gelegenheit präzisiert werden (z. B. „Tracker-Requests“ statt aller Drittanbieter).
+**Warum das 40-%-Ziel auf deutschen Top-Seiten verfehlt wird:** Die meisten großen deutschen Seiten (bild, spiegel, t-online, chip, chefkoch …) laden Werbe-Tracker erst *nach* einer Zustimmung. Yul stimmt nie zu, und die Cookie-Liste blockiert die Consent-Skripte meist ganz. Deshalb tauchen die Tracker gar nicht erst als Requests auf. Was übrig bleibt, sind überwiegend CDNs desselben Betreibers (`img.chefkoch-cdn.de`, `a.bildstatic.de`), die per eTLD+1-Definition als Drittanbieter zählen, aber nicht blockiert werden sollen. Die Quote misst also eher „wie viel Drittanbieter-Traffic übrig bleibt“ als die Filterqualität. Blockiert werden u. a. googlesyndication, criteo, googletagmanager, bugsnag. Die Messgröße sollte bei Gelegenheit präzisiert werden (z. B. „Tracker-Requests“ statt aller Drittanbieter).
 
 ## Bekannte Einschränkungen
 
@@ -203,13 +205,13 @@ servo-host/            lenny-servo.exe: Servo-Einbettung (winit-Kindfenster, std
   - Kosmetische Regeln und Banner-Meldungen gelten nur im Hauptframe; das Ablehnen selbst funktioniert auch in iframes (Sourcepoint).
   - macOS (`WKContentRuleList`) ist noch nicht umgesetzt; nur Windows ist gebaut und getestet.
 - Zwei Engines:
-  - Seiten-Compiler in Servo: Servo meldet keine Antwortgrößen, deshalb zählt jedes geladene Drittanbieter-Skript pauschal mit 30 KB ins Budget (WebView2: echte Content-Length). Das Consent-Skript läuft in Servo auch auf Domains mit „vollständig laden“. Anfragen von Service Workern (ohne Ansicht) werden nicht gefiltert. Bis der Filter-Cache geladen ist (Bruchteil einer Sekunde nach dem Servo-Start), bleibt die erste Seite ungefiltert; beim allerersten Lenny-Start ohne Cache gilt das, bis die Listen geladen sind.
+  - Seiten-Compiler in Servo: Servo meldet keine Antwortgrößen, deshalb zählt jedes geladene Drittanbieter-Skript pauschal mit 30 KB ins Budget (WebView2: echte Content-Length). Das Consent-Skript läuft in Servo auch auf Domains mit „vollständig laden“. Anfragen von Service Workern (ohne Ansicht) werden nicht gefiltert. Bis der Filter-Cache geladen ist (Bruchteil einer Sekunde nach dem Servo-Start), bleibt die erste Seite ungefiltert; beim allerersten Yul-Start ohne Cache gilt das, bis die Listen geladen sind.
   - Servo meldet nur „Medien spielen“, nicht ob mit Ton. Spielen im Hauptdokument nur stumme Videos, zählt die Meldung nicht; ein stummes Video in einem iframe hält die Seite dagegen fälschlich live. Bei mehreren Medien gilt die letzte Start-/Pause-Meldung.
   - Servo: keine Ladefortschritts-Details, kein Farbwähler (`<input type=color>` behält seine Farbe), keine Tooltips, Eingabemethoden (IME) fehlen. Auswahllisten mit Mehrfachauswahl setzen pro Klick genau einen Eintrag.
   - Servo liefert Cookies nur pro URL (nicht „alle“). Gelesen werden die für Startseite und Ziel-URL der Domain; Cookies mit engerem Pfad können beim Wechsel fehlen. Ob ein Cookie für Subdomains gilt, verrät Servo nicht – es wird als Host-Cookie übertragen.
   - Servo verbindet sich bei manchen Seiten nicht, wenn sie per IPv6 erreichbar sind (example.org: Zeitüberschreitung, obwohl Windows IPv6 kann). Die Heuristik erkennt die leere Seite und wechselt nach B.
   - Servo-Screenshots sind verlustfreie WebP (größer als die von WebView2).
-  - `lenny-servo.exe` mit DLLs ist ca. 300 MB groß; Servo braucht ca. 140 MB RAM zusätzlich.
+  - `yul-servo.exe` mit DLLs ist ca. 300 MB groß; Servo braucht ca. 140 MB RAM zusätzlich.
   - Synchronisiert werden nur Cookies der Ziel-Domain (eTLD+1). Logins, die über eine fremde Domain laufen (z. B. ein separater Login-Dienst), brauchen deren Cookies mit. localStorage und IndexedDB werden nicht übertragen (wie in der Spec).
   - Der automatische Wechsel setzt die ganze Domain auf die Lernliste, nicht nur die eine Seite. Leeren lässt sie sich in den Einstellungen.
   - Live geparkte Seiten bleiben in ihrer Engine; „Cookies & Website-Daten löschen“ erwischt das Profil von Engine A nur, wenn gerade eine A-Seite offen ist oder es nie geöffnet wurde.

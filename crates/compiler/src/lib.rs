@@ -353,7 +353,7 @@ impl Compiler {
             Verdict::Allow
         };
 
-        log::debug!(target: "lenny_requests", "{verdict:?}\t{}\t{kind:?}\t{host}\t{url}", if third { "3p" } else { "1p" });
+        log::debug!(target: "yul_requests", "{verdict:?}\t{}\t{kind:?}\t{host}\t{url}", if third { "3p" } else { "1p" });
 
         let est = kind.estimated_bytes();
         self.session.requests += 1;
@@ -481,7 +481,7 @@ pub fn parse_class_message(json: &str) -> Option<(Vec<String>, Vec<String>)> {
 /// Baut das JavaScript, das CSS in die Seite einsetzt.
 pub fn inject_css_script(css: &str) -> String {
     let lit = serde_json::to_string(css).unwrap_or_else(|_| "\"\"".into());
-    format!("window.__lennyHide && window.__lennyHide({lit});")
+    format!("window.__yulHide && window.__yulHide({lit});")
 }
 
 #[cfg(test)]
@@ -592,7 +592,7 @@ mod tests {
         assert_eq!((c.len(), i.len()), (2, 1));
         assert!(parse_class_message("kaputt").is_none());
         let js = inject_css_script("a\"</style>{x}");
-        assert!(js.starts_with("window.__lennyHide"));
+        assert!(js.starts_with("window.__yulHide"));
         assert!(js.contains(r#"a\"</style>{x}"#));
     }
 

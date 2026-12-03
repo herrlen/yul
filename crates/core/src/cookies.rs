@@ -1,4 +1,4 @@
-//! Cookie-Master-Store (Punkt 1): Lennys eigene Sitzungsverwaltung über beide Engines.
+//! Cookie-Master-Store (Punkt 1): Yuls eigene Sitzungsverwaltung über beide Engines.
 //!
 //! Vor jedem Engine-Wechsel liest die Shell die Cookies der Domain aus der bisherigen Engine,
 //! schreibt sie hierher und injiziert sie in die Ziel-Engine – so bleibt man eingeloggt.

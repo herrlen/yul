@@ -1,12 +1,12 @@
-//! `lenny-release` – Werkzeug für Lenny-Releases (wird nicht ausgeliefert).
+//! `yul-release` – Werkzeug für Yul-Releases (wird nicht ausgeliefert).
 //!
 //! ```text
-//! lenny-release keygen   <schlüsseldatei>           neuen Signaturschlüssel anlegen
-//! lenny-release pubkey   <schlüsseldatei>           öffentlichen Schlüssel ausgeben
-//! lenny-release manifest --dir D --version V --base-url U --key K --out O [--prev P] [--notes N]
+//! yul-release keygen   <schlüsseldatei>           neuen Signaturschlüssel anlegen
+//! yul-release pubkey   <schlüsseldatei>           öffentlichen Schlüssel ausgeben
+//! yul-release manifest --dir D --version V --base-url U --key K --out O [--prev P] [--notes N]
 //!     schreibt O/manifest.json, O/manifest.json.sig und O/uploads.txt
 //!     (je Zeile: lokale Datei <TAB> Asset-Name)
-//! lenny-release verify   <manifest.json> [<öffentlicher Schlüssel>]
+//! yul-release verify   <manifest.json> [<öffentlicher Schlüssel>]
 //! ```
 
 use std::collections::HashMap;
@@ -14,7 +14,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use lenny_update as up;
+use yul_update as up;
 
 fn main() {
     if let Err(e) = run() {
@@ -42,7 +42,7 @@ fn run() -> Result<()> {
             println!("Signatur gültig: Version {}, {} Dateien", m.version, m.files.len());
             Ok(())
         }
-        _ => bail!("Aufruf: lenny-release keygen|pubkey|manifest|verify … (siehe Quelltext)"),
+        _ => bail!("Aufruf: yul-release keygen|pubkey|manifest|verify … (siehe Quelltext)"),
     }
 }
 

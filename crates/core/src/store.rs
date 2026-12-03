@@ -583,7 +583,7 @@ mod tests {
 
     #[test]
     fn reopen_keeps_data() -> Result<()> {
-        let dir = std::env::temp_dir().join(format!("lenny-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("yul-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir)?;
         let path = dir.join("t.db");
         {

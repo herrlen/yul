@@ -45,8 +45,8 @@ pub const SOURCES: &[ListSource] = &[
     },
 ];
 
-/// Eigene Lenny-Liste, fest eingebaut.
-pub const LENNY_LIST: &str = include_str!("lenny.txt");
+/// Eigene Yul-Liste, fest eingebaut.
+pub const YUL_LIST: &str = include_str!("yul.txt");
 
 /// Ändert sich das Engine-Format (adblock-Version), wird der Cache neu gebaut.
 const ENGINE_FORMAT: &str = "adblock-0.13";
@@ -117,7 +117,7 @@ impl ListStore {
     pub fn download_all(&self) -> (usize, Vec<String>) {
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(60)))
-            .user_agent("Lenny/0.1 (filter list update)")
+            .user_agent("Yul/0.1 (filter list update)")
             .build()
             .into();
         let mut ok = 0;
@@ -152,7 +152,7 @@ impl ListStore {
         Ok(())
     }
 
-    /// Kompiliert alle vorhandenen Listen (+ Lenny-Liste) und legt den Cache an.
+    /// Kompiliert alle vorhandenen Listen (+ Yul-Liste) und legt den Cache an.
     pub fn build(&self) -> Result<(Engine, ListsInfo)> {
         let t = Instant::now();
         let mut set = FilterSet::new(false);
@@ -162,8 +162,8 @@ impl ListStore {
             lists.push(ListInfo { name: s.name.to_owned(), rules: count_rules(&text) });
             set.add_filter_list(text, ParseOptions::default());
         }
-        lists.push(ListInfo { name: "Lenny".to_owned(), rules: count_rules(LENNY_LIST) });
-        set.add_filter_list(LENNY_LIST.to_owned(), ParseOptions::default());
+        lists.push(ListInfo { name: "Yul".to_owned(), rules: count_rules(YUL_LIST) });
+        set.add_filter_list(YUL_LIST.to_owned(), ParseOptions::default());
 
         let engine = Engine::new_with_filter_set(set);
         let info = ListsInfo {
@@ -228,7 +228,7 @@ pub fn spawn_updater(
     notify: impl Fn() + Send + 'static,
 ) -> JoinHandle<()> {
     std::thread::Builder::new()
-        .name("lenny-filters".into())
+        .name("yul-filters".into())
         .spawn(move || {
             let send = |u: FilterUpdate| {
                 let ok = tx.send(u).is_ok();
@@ -298,7 +298,7 @@ mod tests {
     use super::*;
 
     fn temp_store(tag: &str) -> ListStore {
-        let dir = std::env::temp_dir().join(format!("lenny-lists-{tag}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("yul-lists-{tag}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         ListStore::new(dir).unwrap()
     }
@@ -312,7 +312,7 @@ mod tests {
 
         let (engine, info) = store.build()?;
         assert_eq!(info.lists[0], ListInfo { name: "EasyList".into(), rules: 2 });
-        assert!(info.total_rules() > 2, "Lenny-Liste fehlt");
+        assert!(info.total_rules() > 2, "Yul-Liste fehlt");
         let req = adblock::request::Request::new("https://ads.example/x.js", "https://news.test/", "script", "get").unwrap();
         assert!(engine.check_network_request(&req).should_block());
 

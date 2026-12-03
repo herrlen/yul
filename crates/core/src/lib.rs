@@ -7,6 +7,7 @@
 pub use lenny_compiler as compiler;
 pub mod cookies;
 pub mod omnibox;
+pub mod predict;
 pub mod router;
 pub mod settings;
 pub mod snapshot;

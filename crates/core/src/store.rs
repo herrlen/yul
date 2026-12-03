@@ -9,7 +9,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::snapshot::Snapshot;
 
 /// Aktuelle Schema-Version (PRAGMA user_version).
-const SCHEMA_VERSION: i32 = 4;
+const SCHEMA_VERSION: i32 = 5;
 
 pub struct Store {
     conn: Connection,
@@ -123,6 +123,19 @@ impl Store {
                  CREATE INDEX IF NOT EXISTS cookies_site ON cookies(site);",
             )?;
         }
+        if version < 5 {
+            // Vorhersage (Punkt 2): von welcher Domain zu welcher Seite, je Tageszeit.
+            self.conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS transitions (
+                     from_site  TEXT NOT NULL,
+                     bucket     INTEGER NOT NULL,
+                     to_url     TEXT NOT NULL,
+                     count      INTEGER NOT NULL,
+                     last       INTEGER NOT NULL,
+                     PRIMARY KEY (from_site, bucket, to_url)
+                 );",
+            )?;
+        }
         self.conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(())
     }
@@ -184,10 +197,53 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Löscht den gesamten Verlauf.
+    /// Löscht den gesamten Verlauf (samt gelernter Übergänge für die Vorhersage).
     pub fn clear_history(&self) -> Result<()> {
-        self.conn.execute("DELETE FROM history", [])?;
+        self.conn.execute_batch("DELETE FROM history; DELETE FROM transitions;")?;
         Ok(())
+    }
+
+    // ---------- Vorhersage ----------
+
+    /// Merkt sich: von `from` (Seite) ging es zu `to` – zur Tageszeit `bucket`.
+    pub fn record_transition(&self, from: &str, to: &str, bucket: u8) -> Result<()> {
+        if !is_recordable(from) || !is_recordable(to) {
+            return Ok(());
+        }
+        let Some(site) = crate::compiler::party::site_of_url(from) else { return Ok(()) };
+        let to = crate::predict::normalize(to);
+        if crate::predict::normalize(from) == to {
+            return Ok(());
+        }
+        self.conn.execute(
+            "INSERT INTO transitions (from_site, bucket, to_url, count, last) VALUES (?1, ?2, ?3, 1, ?4)
+             ON CONFLICT(from_site, bucket, to_url) DO UPDATE SET count = count + 1, last = ?4",
+            params![site, bucket, to, now_ms()],
+        )?;
+        Ok(())
+    }
+
+    /// Die häufigsten Ziele von `site` zur Tageszeit `bucket` mit geschätzter
+    /// Wahrscheinlichkeit `count / (alle + 1)` – ein einzelner Besuch ist noch keine Gewissheit.
+    pub fn transition_probs(&self, site: &str, bucket: u8, limit: usize) -> Result<Vec<(String, f64)>> {
+        let total: i64 = self.conn.query_row(
+            "SELECT coalesce(sum(count), 0) FROM transitions WHERE from_site = ?1 AND bucket = ?2",
+            params![site, bucket],
+            |r| r.get(0),
+        )?;
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT to_url, count FROM transitions WHERE from_site = ?1 AND bucket = ?2
+             ORDER BY count DESC, last DESC LIMIT ?3",
+        )?;
+        let rows = stmt.query_map(params![site, bucket, limit as i64], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+        })?;
+        let denom = (total + 1) as f64;
+        Ok(rows
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .into_iter()
+            .map(|(u, c)| (u, c as f64 / denom))
+            .collect())
     }
 
     pub fn history_len(&self) -> Result<i64> {
@@ -503,6 +559,25 @@ mod tests {
         s.set_setting("x", "1")?;
         s.set_setting("x", "2")?;
         assert_eq!(s.get_setting("x")?.as_deref(), Some("2"));
+        Ok(())
+    }
+
+    #[test]
+    fn transitions_by_site_and_bucket() -> Result<()> {
+        let s = Store::open_in_memory()?;
+        // Unterseiten derselben Domain zählen gemeinsam; Fragment und Selbst-Sprung nicht.
+        s.record_transition("https://www.news.test/a", "https://news.test/b#oben", 1)?;
+        s.record_transition("https://m.news.test/c", "https://news.test/b", 1)?;
+        s.record_transition("https://news.test/b", "https://news.test/b#x", 1)?;
+        s.record_transition("about:blank", "https://news.test/b", 1)?;
+        s.record_transition("https://news.test/a", "https://other.test/", 2)?;
+        let p = s.transition_probs("news.test", 1, 10)?;
+        assert_eq!(p.len(), 1);
+        assert_eq!(p[0].0, "https://news.test/b");
+        assert!((p[0].1 - 2.0 / 3.0).abs() < 1e-9);
+        assert_eq!(s.transition_probs("news.test", 2, 10)?.len(), 1);
+        s.clear_history()?;
+        assert!(s.transition_probs("news.test", 1, 10)?.is_empty());
         Ok(())
     }
 

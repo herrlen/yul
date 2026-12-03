@@ -49,6 +49,8 @@ pub struct Settings {
     pub compiler_enabled: bool,
     /// Max. Drittanbieter-JavaScript pro Seite in KB.
     pub script_budget_kb: u32,
+    /// Vorlade-Pool: so viele Seiten höchstens unsichtbar vorgeladen (0–4, 0 = aus).
+    pub prerender_pool: u8,
 }
 
 impl Default for Settings {
@@ -61,6 +63,7 @@ impl Default for Settings {
             ai_mode: AiMode::Off,
             compiler_enabled: true,
             script_budget_kb: crate::compiler::DEFAULT_SCRIPT_BUDGET_KB,
+            prerender_pool: crate::predict::DEFAULT_POOL,
         }
     }
 }
@@ -72,6 +75,7 @@ const K_LAST_URL: &str = "last_url";
 const K_AI: &str = "ai_mode";
 const K_COMPILER: &str = "compiler_enabled";
 const K_BUDGET: &str = "script_budget_kb";
+const K_POOL: &str = "prerender_pool";
 
 impl Settings {
     pub fn load(store: &Store) -> Result<Self> {
@@ -89,6 +93,9 @@ impl Settings {
             script_budget_kb: get(K_BUDGET)?
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(d.script_budget_kb),
+            prerender_pool: get(K_POOL)?
+                .and_then(|v| v.parse::<u8>().ok())
+                .map_or(d.prerender_pool, |n| n.min(crate::predict::MAX_POOL)),
         })
     }
 
@@ -100,6 +107,7 @@ impl Settings {
         store.set_setting(K_AI, self.ai_mode.as_str())?;
         store.set_setting(K_COMPILER, if self.compiler_enabled { "1" } else { "0" })?;
         store.set_setting(K_BUDGET, &self.script_budget_kb.to_string())?;
+        store.set_setting(K_POOL, &self.prerender_pool.to_string())?;
         Ok(())
     }
 
@@ -139,6 +147,7 @@ mod tests {
         s.ai_mode = AiMode::Local;
         s.compiler_enabled = false;
         s.script_budget_kb = 250;
+        s.prerender_pool = 0;
         s.save(&store)?;
         let loaded = Settings::load(&store)?;
         assert_eq!(loaded, s);

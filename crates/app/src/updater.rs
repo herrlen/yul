@@ -59,6 +59,8 @@ fn exe_dir() -> Option<PathBuf> {
 impl Updater {
     pub fn start(repaint: egui::Context) -> Self {
         let first = match (std::env::var_os("YUL_NO_UPDATE"), exe_dir()) {
+            // Die Releases enthalten nur Windows-Dateien – auf dem Mac nichts austauschen.
+            _ if !cfg!(windows) => Status::Off("nur unter Windows"),
             (Some(_), _) => Status::Off("YUL_NO_UPDATE"),
             (_, None) => Status::Off("Programmordner unbekannt"),
             (None, Some(dir)) => match up::pending(&dir) {
@@ -167,7 +169,7 @@ fn check_once(
 /// und die neue Version gestartet; dieser Prozess soll sich sofort beenden.
 pub fn apply_pending() -> bool {
     wait_for_parent();
-    if std::env::var_os("YUL_NO_UPDATE").is_some() {
+    if !cfg!(windows) || std::env::var_os("YUL_NO_UPDATE").is_some() {
         return false;
     }
     let (Some(dir), Ok(exe)) = (exe_dir(), std::env::current_exe()) else { return false };

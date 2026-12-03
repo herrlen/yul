@@ -166,6 +166,16 @@ impl Yul {
         ui.add_space(10.0);
 
         match &view.run {
+            // Die festen Download-Dateien (llama.cpp) gibt es hier nur für Windows.
+            None if !cfg!(windows) => {
+                ui.label(
+                    "Auf diesem System lädt Yul noch kein Modell selbst. Installiere Ollama (ollama.com) \
+                     oder LM Studio – Yul findet sie unter http://127.0.0.1:11434/v1 bzw. :1234/v1.",
+                );
+                if ui.button("Schließen").clicked() {
+                    close = true;
+                }
+            }
             None => {
                 ui.horizontal(|ui| {
                     ui.label("Ordner");

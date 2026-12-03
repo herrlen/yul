@@ -16,9 +16,17 @@
 //!   cookies {id, req, urls}        Cookies für diese URLs lesen
 //!   set_cookies {id, req, cookies, removed}
 //!   screenshot {id, req, thumb_w}  WebP (Base64), voll und verkleinert
+//!   compiler {enabled, budget_kb, full_load, filters, built_at}
+//!                                  Seiten-Compiler einstellen; neue `built_at` = Engine-Cache
+//!                                  aus dem Ordner `filters` (neu) laden
 //!   clear_data | quit
 //! Ereignisse (hier → Lenny): ready, load_started, load_finished, title, open_url, ipc,
-//!   eval, cookies, cookies_set, screenshot, crashed, closed.
+//!   eval, cookies, cookies_set, screenshot, crashed, closed,
+//!   filter_stats {id, page, session}  Zahlen der Seite, Zuwachs der Sitzungssummen
+//!
+//! Der Netzwerkfilter läuft hier im Prozess (gleicher Code wie in Lenny, Crate
+//! `lenny-compiler`): jede Anfrage einer Ansicht geht durch `load_web_resource`, ohne
+//! Umweg über Lenny. Kosmetik und Consent laufen als Seiten-Skripte über IPC in Lenny.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -35,15 +43,18 @@ use std::rc::Rc;
 use std::sync::Mutex;
 
 use base64::Engine as _;
+use content_security_policy::Destination;
 use euclid::{Point2D, Scale};
+use lenny_compiler::{Compiler, FilterEngine, ListStore, ListsInfo, ResourceType, SessionStats, ViewId};
 use raw_window_handle::{RawWindowHandle, Win32WindowHandle};
 use serde_json::{Value, json};
 use servo::{
     ConsoleLogLevel, CookieSource, CreateNewWebViewRequest, Cursor, DevicePoint, EventLoopWaker,
     InputEvent, JSValue, LoadStatus, MouseButton as ServoMouseButton, MouseButtonAction,
     MouseButtonEvent, MouseLeftViewportEvent, MouseMoveEvent, Opts, Preferences, RenderingContext,
-    Servo, ServoBuilder, StorageType, UserContentManager, UserScript, WebView, WebViewBuilder,
-    WebViewDelegate, WheelDelta, WheelEvent, WheelMode, WindowRenderingContext,
+    Servo, ServoBuilder, StorageType, UserContentManager, UserScript, WebResourceLoad,
+    WebResourceResponse, WebView, WebViewBuilder, WebViewDelegate, WheelDelta, WheelEvent,
+    WheelMode, WindowRenderingContext,
 };
 use url::Url;
 use winit::application::ApplicationHandler;
@@ -84,11 +95,89 @@ fn emit(v: Value) {
     let _ = out.flush();
 }
 
-#[derive(Debug)]
 enum UserEvent {
     Wake,
     Command(Value),
     StdinClosed,
+    /// Filter-Engine aus Lennys Cache, im Hintergrund geladen.
+    Filters(Box<FilterEngine>, ListsInfo),
+}
+
+/// Servo meldet keine Antwortgrößen; geladene Drittanbieter-Skripte zählen deshalb mit
+/// diesem Schätzwert ins Budget (WebView2: echte Content-Length).
+const SCRIPT_ESTIMATE: u64 = 30_000;
+
+/// Lennys Seiten-Compiler für alle Ansichten dieses Prozesses.
+struct Filter {
+    comp: RefCell<Compiler>,
+    /// So weit sind die Sitzungssummen schon an Lenny gemeldet.
+    reported: RefCell<SessionStats>,
+    /// `built_at` der geladenen (oder gerade ladenden) Engine.
+    built_at: Cell<u64>,
+}
+
+impl Filter {
+    fn new() -> Self {
+        Self { comp: RefCell::new(Compiler::default()), reported: RefCell::default(), built_at: Cell::new(0) }
+    }
+
+    /// Entscheidet über eine Anfrage der Ansicht `id`; blockiert = Netzwerkfehler für die Seite.
+    fn check(&self, id: u64, load: WebResourceLoad) {
+        let view = id as ViewId;
+        let req = load.request();
+        let url = req.url.as_str().to_owned();
+        let main = req.is_for_main_frame && req.destination == Destination::Document;
+        let kind = resource_type(req.destination, main);
+        let verdict = {
+            let Ok(mut c) = self.comp.try_borrow_mut() else { return };
+            if main {
+                c.begin_page(view, &url);
+            }
+            let v = c.check_request(view, &url, kind);
+            if !v.is_block() && kind == ResourceType::Script {
+                c.on_response(view, &url, Some(SCRIPT_ESTIMATE));
+            }
+            v
+        };
+        if verdict.is_block() {
+            let resp = WebResourceResponse::new(req.url.as_url().clone())
+                .status_code(http::StatusCode::FORBIDDEN)
+                .status_message(b"Blocked by Lenny".to_vec());
+            load.intercept(resp).cancel();
+        }
+        if main || verdict.is_block() {
+            self.report(id);
+        }
+    }
+
+    /// Schickt Lenny die Zahlen der Seite in `id` (für Leiste und Debug-Panel).
+    fn report(&self, id: u64) {
+        let Ok(c) = self.comp.try_borrow() else { return };
+        let Some(page) = c.page_of(id as ViewId) else { return };
+        let delta = c.session.since(&self.reported.borrow());
+        self.reported.replace(c.session.clone());
+        emit(json!({"t": "filter_stats", "id": id, "page": page, "session": delta}));
+    }
+}
+
+fn resource_type(d: Destination, main: bool) -> ResourceType {
+    match d {
+        Destination::Document if main => ResourceType::Document,
+        Destination::Document | Destination::IFrame | Destination::Frame => ResourceType::Subdocument,
+        Destination::Style | Destination::Xslt => ResourceType::Stylesheet,
+        Destination::Image => ResourceType::Image,
+        Destination::Audio | Destination::Video | Destination::Track => ResourceType::Media,
+        Destination::Font => ResourceType::Font,
+        Destination::Script
+        | Destination::Worker
+        | Destination::SharedWorker
+        | Destination::ServiceWorker
+        | Destination::AudioWorklet
+        | Destination::PaintWorklet => ResourceType::Script,
+        Destination::None | Destination::Json | Destination::Text => ResourceType::Xhr,
+        Destination::Report => ResourceType::Ping,
+        _ => ResourceType::Other,
+    }
 }
 
 #[derive(Clone)]
@@ -143,6 +232,7 @@ struct ViewDelegate {
     /// Erste Seite fertig? Vorher verschluckt Servo `load()` – solche Ziele warten hier.
     ready: Cell<bool>,
     pending: RefCell<Option<Url>>,
+    filter: Rc<Filter>,
 }
 
 impl ViewDelegate {
@@ -174,6 +264,7 @@ impl WebViewDelegate for ViewDelegate {
             LoadStatus::Complete | LoadStatus::Stopped => {
                 started(self);
                 self.loading.set(false);
+                self.filter.report(self.id);
                 emit(json!({"t": "load_finished", "id": self.id, "url": url}));
                 if !self.ready.replace(true)
                     && let Some(next) = self.pending.borrow_mut().take()
@@ -200,6 +291,10 @@ impl WebViewDelegate for ViewDelegate {
             },
             None => self.window.set_cursor_visible(false),
         }
+    }
+
+    fn load_web_resource(&self, _: WebView, load: WebResourceLoad) {
+        self.filter.check(self.id, load);
     }
 
     fn notify_crashed(&self, _: WebView, reason: String, _backtrace: Option<String>) {
@@ -238,16 +333,20 @@ struct State {
     parent: Option<NonZeroIsize>,
     views: RefCell<HashMap<u64, Rc<View>>>,
     by_window: RefCell<HashMap<WindowId, u64>>,
+    filter: Rc<Filter>,
+    proxy: EventLoopProxy<UserEvent>,
 }
 
 enum App {
-    Starting { waker: Waker, parent: Option<NonZeroIsize>, profile: Option<PathBuf> },
+    /// `early`: Befehle, die vor dem Start von Servo ankamen (Lenny sendet sofort).
+    Starting { waker: Waker, parent: Option<NonZeroIsize>, profile: Option<PathBuf>, early: Vec<Value> },
     Running(Rc<State>),
 }
 
 impl ApplicationHandler<UserEvent> for App {
-    fn resumed(&mut self, _event_loop: &ActiveEventLoop) {
-        let Self::Starting { waker, parent, profile } = self else { return };
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        let Self::Starting { waker, parent, profile, early } = self else { return };
+        let early = std::mem::take(early);
         let opts = Opts { config_dir: profile.clone(), ..Opts::default() };
         let servo = ServoBuilder::default()
             .opts(opts)
@@ -263,12 +362,25 @@ impl ApplicationHandler<UserEvent> for App {
             parent: *parent,
             views: RefCell::default(),
             by_window: RefCell::default(),
+            filter: Rc::new(Filter::new()),
+            proxy: waker.0.clone(),
         }));
         emit(json!({"t": "ready", "pid": std::process::id()}));
+        for cmd in early {
+            self.user_event(event_loop, UserEvent::Command(cmd));
+        }
     }
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
-        let Self::Running(state) = self else { return };
+        let state = match self {
+            Self::Running(state) => state.clone(),
+            Self::Starting { early, .. } => {
+                if let UserEvent::Command(cmd) = event {
+                    early.push(cmd);
+                }
+                return;
+            },
+        };
         match event {
             UserEvent::Wake => state.servo.spin_event_loop(),
             UserEvent::Command(cmd) => {
@@ -278,6 +390,10 @@ impl ApplicationHandler<UserEvent> for App {
                 state.servo.spin_event_loop();
             },
             UserEvent::StdinClosed => event_loop.exit(),
+            UserEvent::Filters(engine, info) => {
+                emit(json!({"t": "filters_loaded", "rules": info.total_rules(), "ms": info.load_ms}));
+                state.filter.comp.borrow_mut().set_engine(*engine, info);
+            },
         }
     }
 
@@ -311,6 +427,7 @@ impl State {
                     self.content.add_script(Rc::new(UserScript::new(s.to_owned(), None)));
                 }
             },
+            "compiler" => self.configure_filter(cmd),
             "create" => {
                 if let Err(e) = self.create(event_loop, cmd) {
                     emit(json!({"t": "error", "id": cmd["id"], "msg": e}));
@@ -352,6 +469,7 @@ impl State {
                 wv.set_focused(true);
             },
             "close" => {
+                self.filter.comp.borrow_mut().drop_view(id as ViewId);
                 self.views.borrow_mut().remove(&id);
                 self.by_window.borrow_mut().remove(&view.window.id());
             },
@@ -429,6 +547,35 @@ impl State {
         }
     }
 
+    /// Übernimmt Lennys Compiler-Einstellungen; eine neu gebaute Engine wird im Hintergrund
+    /// aus Lennys Cache gelesen (gleiche `adblock`-Version, siehe crates/compiler).
+    fn configure_filter(&self, cmd: &Value) {
+        {
+            let mut c = self.filter.comp.borrow_mut();
+            c.enabled = cmd["enabled"].as_bool().unwrap_or(true);
+            if let Some(kb) = cmd["budget_kb"].as_u64() {
+                c.set_budget_kb(u32::try_from(kb).unwrap_or(u32::MAX));
+            }
+            let sites = cmd["full_load"].as_array().into_iter().flatten().filter_map(Value::as_str);
+            c.set_full_load_sites(sites.map(str::to_owned).collect::<Vec<_>>());
+        }
+        let built_at = cmd["built_at"].as_u64().unwrap_or(0);
+        let Some(dir) = cmd["filters"].as_str().map(PathBuf::from) else { return };
+        if built_at == 0 || built_at == self.filter.built_at.replace(built_at) {
+            return;
+        }
+        let proxy = self.proxy.clone();
+        let spawned = std::thread::Builder::new().name("lenny-filters".into()).spawn(move || {
+            match ListStore::new(dir).ok().and_then(|s| s.load_cached()) {
+                Some((engine, info)) => drop(proxy.send_event(UserEvent::Filters(Box::new(engine), info))),
+                None => emit(json!({"t": "error", "msg": "Filter-Cache nicht lesbar"})),
+            }
+        });
+        if let Err(e) = spawned {
+            emit(json!({"t": "error", "msg": format!("Filter-Thread: {e}")}));
+        }
+    }
+
     fn create(&self, event_loop: &ActiveEventLoop, cmd: &Value) -> Result<(), String> {
         let id = cmd["id"].as_u64().ok_or("id fehlt")?;
         let visible = cmd["visible"].as_bool().unwrap_or(true);
@@ -459,6 +606,7 @@ impl State {
             loading: Cell::new(false),
             ready: Cell::new(false),
             pending: RefCell::new(None),
+            filter: self.filter.clone(),
         });
         let url = cmd["url"]
             .as_str()
@@ -723,7 +871,7 @@ fn main() {
         })
         .expect("stdin-Thread");
 
-    let mut app = App::Starting { waker: Waker(proxy), parent, profile };
+    let mut app = App::Starting { waker: Waker(proxy), parent, profile, early: Vec::new() };
     if let Err(e) = event_loop.run_app(&mut app) {
         eprintln!("Event-Loop: {e}");
     }

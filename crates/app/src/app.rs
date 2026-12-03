@@ -444,6 +444,8 @@ impl Lenny {
             self.egui_ctx.clone(),
             &scripts,
         )?;
+        // Filter vor der ersten Ansicht einstellen (danach gleicht jeder Frame ab).
+        host.sync_compiler(&self.compiler.borrow(), &self.data_dir.join("filters"));
         self.servo = Some(host.clone());
         Ok(host)
     }
@@ -617,6 +619,12 @@ impl Lenny {
                     }
                 }
                 EngineEvent::Crashed(reason) => self.on_servo_crashed(view, &reason),
+                EngineEvent::FilterStats(s) => {
+                    let (page, session) = *s;
+                    let mut c = self.compiler.borrow_mut();
+                    c.set_page_stats(view, page);
+                    c.add_session(&session);
+                }
             }
         }
     }
@@ -1969,6 +1977,9 @@ impl eframe::App for Lenny {
         }
         self.ensure_engine(frame);
         self.handle_filter_updates();
+        if let Some(h) = &self.servo {
+            h.sync_compiler(&self.compiler.borrow(), &self.data_dir.join("filters"));
+        }
         self.handle_engine_events();
         for a in keys::poll(&ctx) {
             self.run_action(a);

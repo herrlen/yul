@@ -8,10 +8,8 @@ license.workspace = true
 anyhow.workspace = true
 url.workspace = true
 rusqlite = { version = "0.43", features = ["bundled"] }
-# Ohne "single-thread": die Engine ist Send und kann im Hintergrund gebaut werden.
-adblock = { version = "0.13", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling"] }
-psl = "2"
-ureq = "3"
+# Seiten-Compiler (eigenes Crate, auch vom Servo-Prozess genutzt).
+lenny-compiler = { path = "../compiler" }
 log.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

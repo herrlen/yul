@@ -2,6 +2,8 @@
 //!
 //! Die Listen werden zur Laufzeit geladen (nicht mitgeliefert) und 1× täglich aktualisiert.
 //! Die kompilierte Engine wird serialisiert, damit der nächste Start ohne Parsen auskommt.
+//! Download und Update-Thread nur mit Feature `update` (der Servo-Prozess liest nur den Cache).
+#![cfg_attr(not(feature = "update"), allow(unused_imports, dead_code))]
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -111,6 +113,7 @@ impl ListStore {
 
     /// Lädt alle Listen. Fehlgeschlagene Downloads lassen die alte Datei unangetastet.
     /// Gibt die Zahl erfolgreicher Downloads zurück.
+    #[cfg(feature = "update")]
     pub fn download_all(&self) -> (usize, Vec<String>) {
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(60)))
@@ -131,6 +134,7 @@ impl ListStore {
         (ok, errors)
     }
 
+    #[cfg(feature = "update")]
     fn download_one(&self, agent: &ureq::Agent, s: &ListSource) -> Result<()> {
         let text = agent
             .get(s.url)
@@ -207,6 +211,7 @@ impl ListStore {
 }
 
 /// Nachrichten des Update-Threads an die Shell.
+#[cfg(feature = "update")]
 pub enum FilterUpdate {
     Ready(Box<Engine>, ListsInfo),
     Status(String),
@@ -215,6 +220,7 @@ pub enum FilterUpdate {
 /// Startet den Hintergrund-Thread: Cache laden, bei Bedarf herunterladen und neu kompilieren,
 /// danach stündlich prüfen, ob die Listen älter als 24 h sind. Eine Nachricht auf `force`
 /// erzwingt ein Update; wird `force` geschlossen, endet der Thread.
+#[cfg(feature = "update")]
 pub fn spawn_updater(
     store: ListStore,
     tx: Sender<FilterUpdate>,

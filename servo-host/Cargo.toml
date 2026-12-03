@@ -16,7 +16,13 @@ path = "src/main.rs"
 
 [dependencies]
 base64 = { workspace = true }
+content-security-policy = { workspace = true }
 cookie = { workspace = true }
+http = { workspace = true }
+# Lennys Seiten-Compiler (Werbe-/Tracking-Filter, Skript-Budget). Junction
+# D:\lenny\servo\ports\lenny-compiler -> crates/compiler, angelegt von build.ps1.
+# Ohne Feature `update`: Listen lädt Lenny, hier wird nur der Engine-Cache gelesen.
+lenny-compiler = { path = "../lenny-compiler", default-features = false }
 euclid = { workspace = true }
 image = { workspace = true }
 keyboard-types = { workspace = true }

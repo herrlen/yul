@@ -3,7 +3,8 @@
 //! Alles hier ist im Docker-Container (Linux) testbar; die Shell in `crates/app`
 //! bindet es nur ein.
 
-pub mod compiler;
+/// Seiten-Compiler (eigenes Crate, auch vom Servo-Prozess genutzt).
+pub use lenny_compiler as compiler;
 pub mod cookies;
 pub mod omnibox;
 pub mod router;

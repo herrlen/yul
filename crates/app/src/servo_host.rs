@@ -19,6 +19,7 @@ use anyhow::{Context as _, Result};
 use base64::Engine as _;
 use serde_json::{Value, json};
 
+use lenny_core::compiler::{Compiler, PageStats, SessionStats};
 use lenny_core::cookies::{Cookie, SameSite};
 use lenny_core::snapshot::{CAPTURE_JS, PageState, THUMB_WIDTH};
 
@@ -54,6 +55,8 @@ pub struct ServoHost {
     alive: Arc<AtomicBool>,
     jobs: Jobs,
     next_req: Cell<u64>,
+    /// Zuletzt gesendete Compiler-Einstellungen (nur Änderungen gehen raus).
+    compiler_sent: RefCell<String>,
 }
 
 impl ServoHost {
@@ -99,10 +102,31 @@ impl ServoHost {
             alive,
             jobs,
             next_req: Cell::new(1),
+            compiler_sent: RefCell::default(),
         });
         host.send(&json!({"t": "scripts", "list": scripts}));
         log::info!("Servo-Prozess gestartet: {}", exe.display());
         Ok(host)
+    }
+
+    /// Gleicht den Seiten-Compiler im Servo-Prozess mit Lennys Einstellungen ab: an/aus,
+    /// Skript-Budget, „vollständig laden“-Domains und die Filter-Engine (der Prozess liest
+    /// Lennys Engine-Cache aus `filters`, sobald eine neue gebaut ist). Billig genug für
+    /// jeden Frame – gesendet wird nur bei Änderungen.
+    pub fn sync_compiler(&self, c: &Compiler, filters: &Path) {
+        let msg = json!({
+            "t": "compiler",
+            "enabled": c.enabled,
+            "budget_kb": c.budget_bytes / 1024,
+            "full_load": c.full_load_sites(),
+            "filters": filters,
+            "built_at": c.lists.as_ref().map_or(0, |l| l.built_at),
+        })
+        .to_string();
+        if *self.compiler_sent.borrow() != msg {
+            self.send_raw(&msg);
+            *self.compiler_sent.borrow_mut() = msg;
+        }
     }
 
     pub fn alive(&self) -> bool {
@@ -110,8 +134,12 @@ impl ServoHost {
     }
 
     fn send(&self, v: &Value) {
+        self.send_raw(&v.to_string());
+    }
+
+    fn send_raw(&self, line: &str) {
         let mut stdin = self.stdin.borrow_mut();
-        if writeln!(stdin, "{v}").and_then(|()| stdin.flush()).is_err() {
+        if writeln!(stdin, "{line}").and_then(|()| stdin.flush()).is_err() {
             self.alive.store(false, Ordering::Relaxed);
         }
     }
@@ -250,6 +278,14 @@ fn read_events(out: impl BufRead, events: &Events, repaint: &egui::Context, jobs
             "open_url" => send(id, EngineEvent::OpenUrl(text("url"))),
             "ipc" => send(id, EngineEvent::Ipc(text("msg"))),
             "crashed" => send(id, EngineEvent::Crashed(text("reason"))),
+            "filters_loaded" => log::info!("Servo: Filter geladen ({} Regeln, {} ms)", v["rules"], v["ms"]),
+            "filter_stats" => {
+                let page = serde_json::from_value::<PageStats>(v["page"].clone());
+                let session = serde_json::from_value::<SessionStats>(v["session"].clone());
+                if let (Ok(p), Ok(s)) = (page, session) {
+                    send(id, EngineEvent::FilterStats(Box::new((p, s))));
+                }
+            }
             "cookies" => {
                 let list = v["cookies"].as_array().into_iter().flatten().filter_map(cookie_from_json).collect();
                 send(id, EngineEvent::Cookies(list));

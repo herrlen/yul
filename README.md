@@ -38,6 +38,7 @@ Der schnellste und einfachste Browser. Spezifikation: [SPEC.md](SPEC.md).
 - **Servo läuft in einem eigenen Prozess** (`dist\servo\lenny-servo.exe`, Quellcode in `servo-host/`). Jede A-Seite ist dort ein Kindfenster des Lenny-Fensters; Maus und Tastatur gehen direkt an Servo. Lenny und der Prozess sprechen über stdin/stdout (eine JSON-Nachricht pro Zeile).
   - Warum nicht im selben Prozess: Servo ist groß und jung. Ein Absturz reißt so nur Engine A mit, Lenny bleibt stehen und lädt die Seite in Engine B. Außerdem baut Lenny selbst weiter per Docker; nur der Servo-Teil braucht MSVC.
   - Lennys Seiten-Skripte (Kürzel, kosmetische Filter, Snapshot-Zustand, Health) laufen unverändert auch in Servo. `window.ipc.postMessage` wird dort über die Konsole nachgebildet.
+  - **Netzwerk-Filter und Skript-Budget auch in Servo:** Der Servo-Prozess filtert jede Anfrage selbst (`WebViewDelegate::load_web_resource`) mit demselben Code wie Engine B (Crate `crates/compiler`). Die Engine liest er aus Lennys Cache (`data\filters`); Einstellungen, „vollständig laden“-Ausnahmen und neue Filterstände schickt Lenny bei jeder Änderung. Die Zahlen gehen zurück an Lenny (Schild in der Leiste, Debug-Panel). Blockierte Anfragen enden für die Seite als Netzwerkfehler.
   - Snapshots, Cookie-Lesen/-Setzen, Vor/Zurück, Neu laden und Popups (`window.open` → neuer Stapel-Eintrag) gehen in beiden Engines.
   - Servo-Profil (Cookies) in `data\servo`.
 - **Ohne `lenny-servo.exe`** geht alles an Engine B. Zum Testen ohne Servo gibt es im Debug-Panel weiterhin den **Platzhalter**: eine zweite WebView2 mit eigenem Profil (`data\webview-a`).
@@ -109,10 +110,11 @@ crates/core            lenny-core (ohne GUI, im Container getestet)
   snapshot.rs/.js      Snapshots: Seitenzustand, Live-Regeln, Bilddateien, Altern
   router/              Engine-Router: Kompat-Liste, Lernliste, Heuristik (health.js)
   cookies.rs           Cookie-Master-Store (AES-256-GCM)
-  compiler/            Seiten-Compiler: Entscheidungen, Budget, Statistik, Kosmetik (je WebView)
-    lists.rs           Filterlisten: Download, Kompilieren, Cache, Update-Thread
-    party.rs           Erst-/Drittanbieter (eTLD+1), eigene CDNs
-    consent.js, cosmetic.js, lenny.txt
+crates/compiler        lenny-compiler: Seiten-Compiler – Entscheidungen, Budget, Statistik, Kosmetik
+                       (je WebView); eigenes Crate, damit auch lenny-servo.exe es nutzt
+  lists.rs             Filterlisten: Download + Update-Thread (Feature `update`), Kompilieren, Cache
+  party.rs             Erst-/Drittanbieter (eTLD+1), eigene CDNs
+  consent.js, cosmetic.js, lenny.txt
 crates/app             lenny: eframe/egui-Shell
   app.rs               Shell: Einträge, Parken/Wiederherstellen, Live-Seiten, Overlays
   engine.rs            Eine Ansicht je Kennung: wry (Engine B / Platzhalter) oder Servo, IPC
@@ -160,7 +162,7 @@ servo-host/            lenny-servo.exe: Servo-Einbettung (winit-Kindfenster, std
   - Kosmetische Regeln und Banner-Meldungen gelten nur im Hauptframe; das Ablehnen selbst funktioniert auch in iframes (Sourcepoint).
   - macOS (`WKContentRuleList`) ist noch nicht umgesetzt; nur Windows ist gebaut und getestet.
 - Zwei Engines:
-  - Servo hat noch **keinen Seiten-Compiler**: Netzwerk-Filter und Skript-Budget greifen nur in Engine B (kosmetische Filter und Consent-Ablehnen laufen in beiden). Nächster Schritt: Request-Interception über Servos `load_web_resource`.
+  - Seiten-Compiler in Servo: Servo meldet keine Antwortgrößen, deshalb zählt jedes geladene Drittanbieter-Skript pauschal mit 30 KB ins Budget (WebView2: echte Content-Length). Das Consent-Skript läuft in Servo auch auf Domains mit „vollständig laden“. Anfragen von Service Workern (ohne Ansicht) werden nicht gefiltert. Bis der Filter-Cache geladen ist (Bruchteil einer Sekunde nach dem Servo-Start), bleibt die erste Seite ungefiltert; beim allerersten Lenny-Start ohne Cache gilt das, bis die Listen geladen sind.
   - Servo: kein Audio-Erkennen für „live bleiben“, keine Ladefortschritts-Details, Kontextmenü/Dialoge (alert, Dateiauswahl) noch nicht angebunden, keine Zwischenablage-Kürzel geprüft, Eingabemethoden (IME) fehlen.
   - Servo liefert Cookies nur pro URL (nicht „alle“). Gelesen werden die für Startseite und Ziel-URL der Domain; Cookies mit engerem Pfad können beim Wechsel fehlen. Ob ein Cookie für Subdomains gilt, verrät Servo nicht – es wird als Host-Cookie übertragen.
   - Servo verbindet sich bei manchen Seiten nicht, wenn sie per IPv6 erreichbar sind (example.org: Zeitüberschreitung, obwohl Windows IPv6 kann). Die Heuristik erkennt die leere Seite und wechselt nach B.

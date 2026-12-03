@@ -2119,18 +2119,30 @@ dependencies = [
 ]
 
 [[package]]
-name = "lenny-core"
+name = "lenny-compiler"
 version = "0.1.0"
 dependencies = [
  "adblock",
- "aes-gcm",
  "anyhow",
  "log",
  "psl",
- "rusqlite",
  "serde",
  "serde_json",
  "ureq",
+ "url",
+]
+
+[[package]]
+name = "lenny-core"
+version = "0.1.0"
+dependencies = [
+ "aes-gcm",
+ "anyhow",
+ "lenny-compiler",
+ "log",
+ "rusqlite",
+ "serde",
+ "serde_json",
  "url",
 ]
 

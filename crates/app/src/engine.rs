@@ -46,6 +46,9 @@ pub enum EngineEvent {
     Ipc(String),
     /// Servo ist abgestürzt (Ansicht 0: der ganze Servo-Prozess).
     Crashed(String),
+    /// Zahlen des Seiten-Compilers aus dem Servo-Prozess (dort wird gefiltert):
+    /// Seite der Ansicht und Zuwachs der Sitzungssummen.
+    FilterStats(Box<(compiler::PageStats, compiler::SessionStats)>),
 }
 
 pub type Events = Sender<(ViewId, EngineEvent)>;

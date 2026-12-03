@@ -6,6 +6,9 @@
 //!
 //! Dieser Teil ist engine-unabhängig. Die Shell meldet Navigationen, Requests und Antworten;
 //! der Compiler entscheidet und führt die Statistik fürs Debug-Panel.
+//!
+//! Eigenes Crate, damit auch der Servo-Prozess (`servo-host`, eigener Workspace) denselben
+//! Filter nutzen kann – dort ohne Feature `update` (kein Download, nur der Engine-Cache).
 
 pub mod lists;
 pub mod party;
@@ -14,8 +17,13 @@ use std::collections::{HashMap, HashSet};
 
 use adblock::Engine;
 use adblock::request::Request;
+use serde::{Deserialize, Serialize};
 
-pub use lists::{FilterUpdate, ListStore, ListsInfo};
+/// Die kompilierte Filter-Engine (für Nutzer ohne eigene `adblock`-Abhängigkeit).
+pub use adblock::Engine as FilterEngine;
+#[cfg(feature = "update")]
+pub use lists::FilterUpdate;
+pub use lists::{ListStore, ListsInfo};
 
 /// Läuft beim Dokumentstart in jedem Frame: erkennt bekannte CMPs und lehnt ab.
 pub const CONSENT_JS: &str = include_str!("consent.js");
@@ -90,7 +98,8 @@ impl Verdict {
 }
 
 /// Zahlen für die aktuelle Seite.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct PageStats {
     pub url: String,
     pub site: Option<String>,
@@ -116,7 +125,8 @@ impl PageStats {
 }
 
 /// Summen über die ganze Sitzung.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct SessionStats {
     pub pages: u32,
     pub requests: u64,
@@ -128,6 +138,29 @@ pub struct SessionStats {
 }
 
 impl SessionStats {
+    /// Zuwachs seit `prev` (für die Meldung aus dem Servo-Prozess).
+    pub fn since(&self, prev: &SessionStats) -> SessionStats {
+        SessionStats {
+            pages: self.pages.saturating_sub(prev.pages),
+            requests: self.requests.saturating_sub(prev.requests),
+            third_party: self.third_party.saturating_sub(prev.third_party),
+            blocked: self.blocked.saturating_sub(prev.blocked),
+            blocked_third_party: self.blocked_third_party.saturating_sub(prev.blocked_third_party),
+            saved_bytes_est: self.saved_bytes_est.saturating_sub(prev.saved_bytes_est),
+            consent_rejected: self.consent_rejected.saturating_sub(prev.consent_rejected),
+        }
+    }
+
+    pub fn add(&mut self, d: &SessionStats) {
+        self.pages += d.pages;
+        self.requests += d.requests;
+        self.third_party += d.third_party;
+        self.blocked += d.blocked;
+        self.blocked_third_party += d.blocked_third_party;
+        self.saved_bytes_est += d.saved_bytes_est;
+        self.consent_rejected += d.consent_rejected;
+    }
+
     /// Anteil blockierter Drittanbieter-Requests in Prozent.
     pub fn third_party_block_rate(&self) -> Option<f64> {
         (self.third_party > 0).then(|| self.blocked_third_party as f64 * 100.0 / self.third_party as f64)
@@ -227,6 +260,33 @@ impl Compiler {
 
     pub fn is_full_load_site(&self, site: &str) -> bool {
         self.full_load_sites.contains(site)
+    }
+
+    pub fn full_load_sites(&self) -> Vec<String> {
+        let mut v: Vec<String> = self.full_load_sites.iter().cloned().collect();
+        v.sort();
+        v
+    }
+
+    // ---------- Zahlen aus einem anderen Prozess (Servo) ----------
+
+    /// Übernimmt die Zahlen einer Seite, die ein anderer Prozess gefiltert hat.
+    /// Kosmetik und Consent laufen weiter hier (über IPC der Seite) und bleiben erhalten,
+    /// solange es dieselbe Seite ist.
+    pub fn set_page_stats(&mut self, view: ViewId, mut stats: PageStats) {
+        let page = self.ctx(view);
+        if page.stats.url == stats.url {
+            stats.cosmetic_rules = page.stats.cosmetic_rules;
+            stats.consent = page.stats.consent.take();
+        } else {
+            page.cosmetic_exceptions.clear();
+            page.generichide = false;
+        }
+        page.stats = stats;
+    }
+
+    pub fn add_session(&mut self, d: &SessionStats) {
+        self.session.add(d);
     }
 
     /// Schaltet die aktuelle Seite um. Gibt `(site, neuer Zustand)` zurück, damit die Shell
@@ -562,5 +622,33 @@ mod tests {
         assert_eq!(c.page_of(1).unwrap().blocked_budget, 1);
         c.drop_view(1);
         assert!(c.page_of(1).is_none());
+    }
+
+    /// So kommen die Zahlen aus dem Servo-Prozess an: als JSON, Sitzung als Zuwachs.
+    #[test]
+    fn stats_from_another_process() {
+        let mut remote = compiler(RULES);
+        remote.begin_page(7, "https://news.test/");
+        remote.check_request(7, "https://tracker.test/x.js", ResourceType::Script);
+        let mut reported = SessionStats::default();
+
+        let mut local = Compiler::default();
+        local.record_consent(7, "tcf");
+        let json = serde_json::to_string(remote.page_of(7).unwrap()).unwrap();
+        local.set_page_stats(7, serde_json::from_str(&json).unwrap());
+        // Erste Meldung einer neuen Seite: Consent der alten (leeren) Seite gilt nicht weiter.
+        assert_eq!(local.page_of(7).unwrap().blocked_filter, 1);
+        local.add_session(&remote.session.since(&reported));
+        reported = remote.session.clone();
+
+        local.record_consent(7, "tcf");
+        remote.check_request(7, "https://tracker.test/y.js", ResourceType::Script);
+        local.set_page_stats(7, remote.page_of(7).unwrap().clone());
+        local.add_session(&remote.session.since(&reported));
+        let p = local.page_of(7).unwrap();
+        assert_eq!(p.blocked_filter, 2);
+        assert_eq!(p.consent.as_deref(), Some("tcf"), "Consent derselben Seite bleibt");
+        assert_eq!(local.session.blocked, 2);
+        assert_eq!(local.session.pages, 1);
     }
 }

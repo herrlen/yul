@@ -6,8 +6,12 @@ $here = $PSScriptRoot
 $servo = 'D:\lenny\servo'
 $link = Join-Path $servo 'ports\lenny-host'
 
-# 1) Dieser Ordner als Mitglied des Servo-Workspaces (Junction, kein Kopieren).
+# 1) Dieser Ordner als Mitglied des Servo-Workspaces (Junction, kein Kopieren),
+#    dazu Lennys Seiten-Compiler als Pfad-Abhängigkeit.
 if (-not (Test-Path $link)) { New-Item -ItemType Junction -Path $link -Target $here | Out-Null }
+$compLink = Join-Path $servo 'ports\lenny-compiler'
+$compSrc = Join-Path (Split-Path $here) 'crates\compiler'
+if (-not (Test-Path $compLink)) { New-Item -ItemType Junction -Path $compLink -Target $compSrc | Out-Null }
 $toml = Join-Path $servo 'Cargo.toml'
 $text = [IO.File]::ReadAllText($toml)
 if ($text -notmatch '"ports/lenny-host"') {

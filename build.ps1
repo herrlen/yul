@@ -33,10 +33,10 @@ if ($Task -in 'debug', 'release') {
   }
 }
 $cmd = switch ($Task) {
-  'test'    { 'cargo test -p lenny-core' }
+  'test'    { 'cargo test -p lenny-core -p lenny-compiler' }
   'check'   { "cargo clippy --workspace --target $win -- -D warnings" }
   'debug'   { "cargo build -p lenny --target $win && $loader && cp /target/$win/debug/lenny.exe /src/dist/lenny-debug.exe" }
-  'release' { "cargo test -p lenny-core && cargo build -p lenny --release --target $win && $loader && cp /target/$win/release/lenny.exe /src/dist/lenny.exe" }
+  'release' { "cargo test -p lenny-core -p lenny-compiler && cargo build -p lenny --release --target $win && $loader && cp /target/$win/release/lenny.exe /src/dist/lenny.exe" }
 }
 
 docker run --rm `

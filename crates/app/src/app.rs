@@ -2082,6 +2082,7 @@ impl eframe::App for Lenny {
         self.handle_filter_updates();
         if let Some(h) = &self.servo {
             h.sync_compiler(&self.compiler.borrow(), &self.data_dir.join("filters"));
+            h.sync_pool(&self.pool.borrow());
         }
         self.handle_engine_events();
         for a in keys::poll(&ctx) {
@@ -2089,6 +2090,10 @@ impl eframe::App for Lenny {
         }
         self.snapshot_housekeeping();
         self.update_pool();
+        // Neue Vorladungen sofort melden – der nächste Frame kann Sekunden entfernt sein.
+        if let Some(h) = &self.servo {
+            h.sync_pool(&self.pool.borrow());
+        }
 
         // Klick in die Seite: das Fenster verliert den Fokus an die WebView → Bearbeitung beenden.
         // Nur auf den Wechsel reagieren – direkt nach Strg+L ist der Fokus noch unterwegs.

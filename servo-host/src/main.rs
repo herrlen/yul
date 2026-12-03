@@ -17,11 +17,13 @@
 //!   set_cookies {id, req, cookies, removed}
 //!   screenshot {id, req, thumb_w}  WebP (Base64), voll und verkleinert
 //!   compiler {enabled, budget_kb, full_load, filters, built_at}
+//!   pool {map: {url: id}}           vorgeladene Seiten – Sprünge dorthin meldet `use_prerender`
 //!                                  Seiten-Compiler einstellen; neue `built_at` = Engine-Cache
 //!                                  aus dem Ordner `filters` (neu) laden
 //!   clear_data | quit
 //! Ereignisse (hier → Lenny): ready, load_started, load_finished, title, open_url, ipc,
 //!   eval, cookies, cookies_set, screenshot, crashed, closed, media {id, playing},
+//!   use_prerender {id, url},
 //!   filter_stats {id, page, session}  Zahlen der Seite, Zuwachs der Sitzungssummen
 //!
 //! Der Netzwerkfilter läuft hier im Prozess (gleicher Code wie in Lenny, Crate
@@ -54,6 +56,7 @@ use serde_json::{Value, json};
 use servo::{
     AllowOrDenyRequest, ConsoleLogLevel, CookieSource, CreateNewWebViewRequest, Cursor, DevicePoint,
     EmbedderControl, EmbedderControlId, EventLoopWaker, MediaSessionEvent, MediaSessionPlaybackState,
+    NavigationRequest,
     InputEvent, JSValue, LoadStatus, MouseButton as ServoMouseButton, MouseButtonAction,
     MouseButtonEvent, MouseLeftViewportEvent, MouseMoveEvent, Opts, Preferences, RenderingContext,
     Servo, ServoBuilder, StorageType, UserContentManager, UserScript, WebResourceLoad,
@@ -68,6 +71,9 @@ use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
 use winit::keyboard::ModifiersState;
 use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use winit::window::{CursorIcon, Window, WindowId};
+
+/// Vorgeladene Seiten: URL ohne Fragment → Ansicht.
+type Pool = Rc<RefCell<HashMap<String, u64>>>;
 
 /// Präfix, mit dem `window.ipc.postMessage` über die Konsole hier ankommt.
 const IPC_PREFIX: &str = "\u{1}lenny-ipc\u{1}";
@@ -242,6 +248,7 @@ struct ViewDelegate {
     controls: Rc<controls::Controls>,
     /// Spielen Medien (letzte Meldung der Media-Session)?
     media: Cell<bool>,
+    pool: Pool,
 }
 
 impl ViewDelegate {
@@ -342,6 +349,21 @@ impl WebViewDelegate for ViewDelegate {
         self.controls.unload(hwnd_of(&self.window), &Self::site(&webview), request);
     }
 
+    /// Sprung zu einer vorgeladenen Seite: ablehnen, Lenny blendet die fertige Ansicht ein.
+    /// Die vorgeladene Ansicht selbst darf ihre URL natürlich laden.
+    fn request_navigation(&self, _: WebView, request: NavigationRequest) {
+        let url = request.url.as_str();
+        let key = url.split('#').next().unwrap_or(url);
+        let pooled = self.pool.borrow().get(key).copied();
+        match pooled {
+            Some(v) if v != self.id => {
+                emit(json!({"t": "use_prerender", "id": self.id, "url": url}));
+                request.deny();
+            },
+            _ => request.allow(),
+        }
+    }
+
     fn notify_crashed(&self, _: WebView, reason: String, _backtrace: Option<String>) {
         emit(json!({"t": "crashed", "id": self.id, "reason": reason}));
     }
@@ -380,6 +402,8 @@ struct State {
     by_window: RefCell<HashMap<WindowId, u64>>,
     filter: Rc<Filter>,
     controls: Rc<controls::Controls>,
+    /// Vorgeladene Seiten (normalisierte URL → Ansicht), von Lenny gemeldet.
+    pool: Pool,
     proxy: EventLoopProxy<UserEvent>,
 }
 
@@ -410,6 +434,7 @@ impl ApplicationHandler<UserEvent> for App {
             by_window: RefCell::default(),
             filter: Rc::new(Filter::new()),
             controls: Rc::new(controls::Controls::new(waker.0.clone())),
+            pool: Rc::default(),
             proxy: waker.0.clone(),
         }));
         emit(json!({"t": "ready", "pid": std::process::id()}));
@@ -479,6 +504,10 @@ impl State {
                 }
             },
             "compiler" => self.configure_filter(cmd),
+            "pool" => {
+                let map = cmd["map"].as_object().into_iter().flatten();
+                *self.pool.borrow_mut() = map.filter_map(|(u, v)| Some((u.clone(), v.as_u64()?))).collect();
+            },
             "create" => {
                 if let Err(e) = self.create(event_loop, cmd) {
                     emit(json!({"t": "error", "id": cmd["id"], "msg": e}));
@@ -660,6 +689,7 @@ impl State {
             filter: self.filter.clone(),
             controls: self.controls.clone(),
             media: Cell::new(false),
+            pool: self.pool.clone(),
         });
         let url = cmd["url"]
             .as_str()

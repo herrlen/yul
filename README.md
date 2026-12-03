@@ -84,7 +84,7 @@ Der schnellste und einfachste Browser. Spezifikation: [SPEC.md](SPEC.md).
 - **Pool**: bis zu 2 unsichtbare Ansichten (Einstellungen → „Vorladen“, 0–4), schon in der richtigen Größe. Ungenutzte verfallen nach 30 s. Vorgeladene Seiten zählen erst als Besuch, wenn sie gezeigt werden.
 - **Einblenden**: Ein Link-Klick (oder eine JS-Navigation) zu einer vorgeladenen URL wird im Navigations-Handler der Engine abgebrochen, Lenny blendet stattdessen die fertige Ansicht ein; ebenso die Omnibox. Die bisherige Seite wird dabei wie bei der Omnibox geparkt (eigener Stapel-Eintrag). Gemessen bis zum Sichtbarschalten: ca. 9 ms (Link-Klick und Omnibox, Ziel < 16 ms). Datenbank und Schließen der alten Ansicht folgen im nächsten Frame.
 - Debug-Panel: Hit-Rate (Navigationen aus dem Pool / alle), letzte Einblendzeit, Zahl vorgeladener Seiten.
-- Bisher nur in WebView2 (Engine B); Servo folgt.
+- **Servo (Engine A)**: Lenny meldet dem Servo-Prozess die vorgeladenen URLs (`pool`-Befehl); dessen `WebViewDelegate::request_navigation` lehnt Sprünge dorthin ab und meldet `use_prerender`. Vorgeladene Servo-Ansichten sind unsichtbare Kindfenster in richtiger Größe. Lennys Seite des Umschaltens dauert unter 1 ms; Servo zeichnet danach in seinem eigenen Prozess (nicht mitgemessen).
 
 ## Bauen
 
@@ -160,6 +160,7 @@ servo-host/            lenny-servo.exe: Servo-Einbettung (winit-Kindfenster, std
 - Vorladen:
   - Nach einem Sprung in eine vorgeladene Seite führt „Zurück“ nicht zur vorigen Seite (die neue Ansicht hat keinen Verlauf); die vorige liegt im Stapel (`Strg+K`).
   - Der Navigations-Handler kennt die HTTP-Methode nicht: ein Formular, das per POST genau an eine vorgeladene URL schickt, würde stattdessen die vorgeladene Seite zeigen.
+  - Servo meldet Navigationen auch für iframes ohne Unterscheidung: lädt ein iframe genau eine vorgeladene URL, wird stattdessen die vorgeladene Seite eingeblendet.
   - Ein Link-Sprung bleibt in der Engine der Seite; Links werden deshalb in derselben Engine vorgeladen, Omnibox-Ziele in der Engine, die der Router wählt.
   - Vorgeladen wird der markierte (sonst der erste) Omnibox-Vorschlag. Enter auf eine selbst getippte Adresse trifft den Pool nur, wenn sie genau dieser Adresse entspricht.
 - Popups/`window.open` öffnen einen neuen Stapel-Eintrag (keine Tabs); Logins, die `window.opener` brauchen, können scheitern.

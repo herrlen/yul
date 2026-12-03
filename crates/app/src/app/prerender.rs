@@ -160,9 +160,9 @@ impl Lenny {
         }
     }
 
-    /// Schritt 2 von Phase 5: nur WebView2 (Engine B oder der A-Platzhalter).
+    /// Engine A nur, wenn es sie gibt (Servo oder der WebView2-Platzhalter).
     fn can_prerender(&self, kind: EngineKind) -> bool {
-        kind == EngineKind::B || self.stand_in
+        kind == EngineKind::B || self.stand_in || self.servo_exe.is_some()
     }
 
     fn start_prerender(&mut self, url: &str, kind: EngineKind, route: Route) {

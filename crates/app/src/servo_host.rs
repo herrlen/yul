@@ -57,6 +57,7 @@ pub struct ServoHost {
     next_req: Cell<u64>,
     /// Zuletzt gesendete Compiler-Einstellungen (nur Änderungen gehen raus).
     compiler_sent: RefCell<String>,
+    pool_sent: RefCell<String>,
 }
 
 impl ServoHost {
@@ -103,6 +104,7 @@ impl ServoHost {
             jobs,
             next_req: Cell::new(1),
             compiler_sent: RefCell::default(),
+            pool_sent: RefCell::default(),
         });
         host.send(&json!({"t": "scripts", "list": scripts}));
         log::info!("Servo-Prozess gestartet: {}", exe.display());
@@ -126,6 +128,19 @@ impl ServoHost {
         if *self.compiler_sent.borrow() != msg {
             self.send_raw(&msg);
             *self.compiler_sent.borrow_mut() = msg;
+        }
+    }
+
+    /// Meldet dem Servo-Prozess die vorgeladenen Seiten (Sprünge dorthin fängt er ab und
+    /// meldet `use_prerender`). Billig genug für jeden Frame – gesendet wird nur bei Änderungen.
+    pub fn sync_pool(&self, pool: &std::collections::HashMap<String, ViewId>) {
+        let mut entries: Vec<_> = pool.iter().collect();
+        entries.sort();
+        let map: serde_json::Map<String, Value> = entries.into_iter().map(|(u, v)| (u.clone(), json!(v))).collect();
+        let msg = json!({"t": "pool", "map": map}).to_string();
+        if *self.pool_sent.borrow() != msg {
+            self.send_raw(&msg);
+            *self.pool_sent.borrow_mut() = msg;
         }
     }
 
@@ -280,6 +295,7 @@ fn read_events(out: impl BufRead, events: &Events, repaint: &egui::Context, jobs
             "open_url" => send(id, EngineEvent::OpenUrl(text("url"))),
             "ipc" => send(id, EngineEvent::Ipc(text("msg"))),
             "crashed" => send(id, EngineEvent::Crashed(text("reason"))),
+            "use_prerender" => send(id, EngineEvent::UsePrerender(text("url"))),
             "filters_loaded" => log::info!("Servo: Filter geladen ({} Regeln, {} ms)", v["rules"], v["ms"]),
             "filter_stats" => {
                 let page = serde_json::from_value::<PageStats>(v["page"].clone());

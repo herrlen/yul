@@ -5,6 +5,7 @@
 
 /// Seiten-Compiler (eigenes Crate, auch vom Servo-Prozess genutzt).
 pub use lenny_compiler as compiler;
+pub mod ai;
 pub mod cookies;
 pub mod omnibox;
 pub mod predict;

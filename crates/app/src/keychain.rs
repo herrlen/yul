@@ -1,23 +1,30 @@
-//! Schlüssel für den Cookie-Master-Store aus der OS-Keychain.
+//! Geheimnisse in der OS-Keychain.
 //!
-//! Windows: Anmeldeinformationsverwaltung (generischer Eintrag „Lenny/cookie-master-key“,
-//! nur für diesen Windows-Benutzer lesbar). Beim ersten Start wird ein Zufallsschlüssel erzeugt.
+//! Windows: Anmeldeinformationsverwaltung (generische Einträge „Lenny/…“, nur für diesen
+//! Windows-Benutzer lesbar).
+//! - `Lenny/cookie-master-key`: Schlüssel des Cookie-Master-Stores (beim ersten Start erzeugt).
+//! - `Lenny/ai-web-key`: API-Key für den KI-Web-Modus (optional).
 
 use anyhow::Result;
 use lenny_core::cookies::{CookieVault, KEY_LEN};
 
 #[cfg(windows)]
-const TARGET: &str = "Lenny/cookie-master-key";
+const COOKIE_KEY: &str = "Lenny/cookie-master-key";
+#[cfg(windows)]
+const AI_KEY: &str = "Lenny/ai-web-key";
 
 /// Schlüssel lesen oder anlegen.
 pub fn cookie_key() -> Result<[u8; KEY_LEN]> {
     #[cfg(windows)]
     {
-        if let Some(key) = win::read(TARGET)? {
+        if let Some(blob) = win::read(COOKIE_KEY)? {
+            let Ok(key) = <[u8; KEY_LEN]>::try_from(blob.as_slice()) else {
+                anyhow::bail!("Schlüssel in der Anmeldeinformationsverwaltung hat die falsche Länge");
+            };
             return Ok(key);
         }
         let key = CookieVault::generate_key();
-        win::write(TARGET, &key)?;
+        win::write(COOKIE_KEY, &key)?;
         log::info!("Neuer Schlüssel für den Cookie-Master-Store in der Anmeldeinformationsverwaltung");
         Ok(key)
     }
@@ -28,17 +35,47 @@ pub fn cookie_key() -> Result<[u8; KEY_LEN]> {
     }
 }
 
+/// API-Key für den Web-Modus (`None` = keiner hinterlegt).
+pub fn ai_key() -> Option<String> {
+    #[cfg(windows)]
+    {
+        match win::read(AI_KEY) {
+            Ok(Some(b)) => String::from_utf8(b).ok().filter(|s| !s.is_empty()),
+            Ok(None) => None,
+            Err(e) => {
+                log::warn!("API-Key lesen: {e:#}");
+                None
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    None
+}
+
+/// API-Key speichern; leer = löschen.
+pub fn set_ai_key(key: &str) -> Result<()> {
+    #[cfg(windows)]
+    {
+        if key.is_empty() { win::delete(AI_KEY) } else { win::write(AI_KEY, key.as_bytes()) }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = key;
+        Ok(())
+    }
+}
+
 #[cfg(windows)]
 mod win {
-    use anyhow::{Context, Result, bail};
-    use lenny_core::cookies::KEY_LEN;
+    use anyhow::{Context, Result};
     use windows::Win32::Foundation::ERROR_NOT_FOUND;
     use windows::Win32::Security::Credentials::{
-        CRED_FLAGS, CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CredFree, CredReadW, CredWriteW,
+        CRED_FLAGS, CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CredDeleteW, CredFree, CredReadW,
+        CredWriteW,
     };
     use windows::core::{HSTRING, PWSTR};
 
-    pub fn read(target: &str) -> Result<Option<[u8; KEY_LEN]>> {
+    pub fn read(target: &str) -> Result<Option<Vec<u8>>> {
         let mut cred: *mut CREDENTIALW = std::ptr::null_mut();
         match unsafe { CredReadW(&HSTRING::from(target), CRED_TYPE_GENERIC, None, &mut cred) } {
             Ok(()) => {}
@@ -46,33 +83,37 @@ mod win {
             Err(e) => return Err(e).context("Anmeldeinformationsverwaltung lesen"),
         }
         // SAFETY: CredReadW hat bei Erfolg einen gültigen Eintrag geliefert; er wird unten freigegeben.
-        let key = unsafe {
+        let blob = unsafe {
             let c = &*cred;
-            let blob = std::slice::from_raw_parts(c.CredentialBlob, c.CredentialBlobSize as usize);
-            let key: Option<[u8; KEY_LEN]> = blob.try_into().ok();
+            let blob = std::slice::from_raw_parts(c.CredentialBlob, c.CredentialBlobSize as usize).to_vec();
             CredFree(cred as *const _);
-            key
+            blob
         };
-        match key {
-            Some(k) => Ok(Some(k)),
-            None => bail!("Schlüssel in der Anmeldeinformationsverwaltung hat die falsche Länge"),
-        }
+        Ok(Some(blob))
     }
 
-    pub fn write(target: &str, key: &[u8; KEY_LEN]) -> Result<()> {
+    pub fn write(target: &str, secret: &[u8]) -> Result<()> {
         let mut name: Vec<u16> = target.encode_utf16().chain(Some(0)).collect();
         let mut user: Vec<u16> = "Lenny".encode_utf16().chain(Some(0)).collect();
-        let mut blob = *key;
+        let mut blob = secret.to_vec();
         let cred = CREDENTIALW {
             Flags: CRED_FLAGS(0),
             Type: CRED_TYPE_GENERIC,
             TargetName: PWSTR(name.as_mut_ptr()),
-            CredentialBlobSize: KEY_LEN as u32,
+            CredentialBlobSize: u32::try_from(blob.len()).context("Geheimnis zu lang")?,
             CredentialBlob: blob.as_mut_ptr(),
             Persist: CRED_PERSIST_LOCAL_MACHINE,
             UserName: PWSTR(user.as_mut_ptr()),
             ..Default::default()
         };
         unsafe { CredWriteW(&cred, 0) }.context("Anmeldeinformationsverwaltung schreiben")
+    }
+
+    pub fn delete(target: &str) -> Result<()> {
+        match unsafe { CredDeleteW(&HSTRING::from(target), CRED_TYPE_GENERIC, None) } {
+            Ok(()) => Ok(()),
+            Err(e) if e.code() == ERROR_NOT_FOUND.to_hresult() => Ok(()),
+            Err(e) => Err(e).context("Anmeldeinformationsverwaltung löschen"),
+        }
     }
 }

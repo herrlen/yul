@@ -7,7 +7,7 @@ use crate::store::Store;
 /// Standard-Suchmaschine. `{}` wird durch die kodierte Anfrage ersetzt.
 pub const DEFAULT_SEARCH: &str = "https://duckduckgo.com/?q={}";
 
-/// Stellung des KI-Schalters (Punkt 5). Ab Phase 6 wirksam; bis dahin immer `Off`.
+/// Stellung des KI-Schalters (Punkt 5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AiMode {
     #[default]
@@ -51,6 +51,17 @@ pub struct Settings {
     pub script_budget_kb: u32,
     /// Vorlade-Pool: so viele Seiten höchstens unsichtbar vorgeladen (0–4, 0 = aus).
     pub prerender_pool: u8,
+    /// OpenAI-kompatibler Endpunkt für „Lokal“ (nur localhost erlaubt).
+    pub ai_local_url: String,
+    /// Modell für „Lokal“; leer = erstes Modell, das der Endpunkt anbietet.
+    pub ai_local_model: String,
+    /// Endpunkt für „Web“ (Cloud-API oder eigener Server). Der API-Key liegt in der Keychain.
+    pub ai_web_url: String,
+    pub ai_web_model: String,
+    /// Domains, auf denen die KI nie aktiv ist (eine pro Zeile).
+    pub ai_blocked: String,
+    /// Hinweis zum Web-Modus (welche Daten gesendet werden) wurde bestätigt.
+    pub ai_web_confirmed: bool,
 }
 
 impl Default for Settings {
@@ -64,6 +75,12 @@ impl Default for Settings {
             compiler_enabled: true,
             script_budget_kb: crate::compiler::DEFAULT_SCRIPT_BUDGET_KB,
             prerender_pool: crate::predict::DEFAULT_POOL,
+            ai_local_url: crate::ai::DEFAULT_LOCAL_URL.to_owned(),
+            ai_local_model: String::new(),
+            ai_web_url: String::new(),
+            ai_web_model: String::new(),
+            ai_blocked: crate::ai::DEFAULT_BLOCKED.to_owned(),
+            ai_web_confirmed: false,
         }
     }
 }
@@ -76,6 +93,12 @@ const K_AI: &str = "ai_mode";
 const K_COMPILER: &str = "compiler_enabled";
 const K_BUDGET: &str = "script_budget_kb";
 const K_POOL: &str = "prerender_pool";
+const K_AI_LOCAL_URL: &str = "ai_local_url";
+const K_AI_LOCAL_MODEL: &str = "ai_local_model";
+const K_AI_WEB_URL: &str = "ai_web_url";
+const K_AI_WEB_MODEL: &str = "ai_web_model";
+const K_AI_BLOCKED: &str = "ai_blocked";
+const K_AI_WEB_OK: &str = "ai_web_confirmed";
 
 impl Settings {
     pub fn load(store: &Store) -> Result<Self> {
@@ -96,6 +119,12 @@ impl Settings {
             prerender_pool: get(K_POOL)?
                 .and_then(|v| v.parse::<u8>().ok())
                 .map_or(d.prerender_pool, |n| n.min(crate::predict::MAX_POOL)),
+            ai_local_url: get(K_AI_LOCAL_URL)?.filter(|s| !s.trim().is_empty()).unwrap_or(d.ai_local_url),
+            ai_local_model: get(K_AI_LOCAL_MODEL)?.unwrap_or(d.ai_local_model),
+            ai_web_url: get(K_AI_WEB_URL)?.unwrap_or(d.ai_web_url),
+            ai_web_model: get(K_AI_WEB_MODEL)?.unwrap_or(d.ai_web_model),
+            ai_blocked: get(K_AI_BLOCKED)?.unwrap_or(d.ai_blocked),
+            ai_web_confirmed: get(K_AI_WEB_OK)?.is_some_and(|v| v == "1"),
         })
     }
 
@@ -108,6 +137,12 @@ impl Settings {
         store.set_setting(K_COMPILER, if self.compiler_enabled { "1" } else { "0" })?;
         store.set_setting(K_BUDGET, &self.script_budget_kb.to_string())?;
         store.set_setting(K_POOL, &self.prerender_pool.to_string())?;
+        store.set_setting(K_AI_LOCAL_URL, &self.ai_local_url)?;
+        store.set_setting(K_AI_LOCAL_MODEL, &self.ai_local_model)?;
+        store.set_setting(K_AI_WEB_URL, &self.ai_web_url)?;
+        store.set_setting(K_AI_WEB_MODEL, &self.ai_web_model)?;
+        store.set_setting(K_AI_BLOCKED, &self.ai_blocked)?;
+        store.set_setting(K_AI_WEB_OK, if self.ai_web_confirmed { "1" } else { "0" })?;
         Ok(())
     }
 
@@ -148,6 +183,9 @@ mod tests {
         s.compiler_enabled = false;
         s.script_budget_kb = 250;
         s.prerender_pool = 0;
+        s.ai_web_url = "https://api.example.com/v1".into();
+        s.ai_blocked = "bank.test".into();
+        s.ai_web_confirmed = true;
         s.save(&store)?;
         let loaded = Settings::load(&store)?;
         assert_eq!(loaded, s);

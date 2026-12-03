@@ -94,6 +94,7 @@
       ws: sockets.filter((r) => { const s = r.deref(); return s && s.readyState <= 1; }).length,
       bu: beforeunload || typeof window.onbeforeunload === 'function',
       edited, media: video, mq: muted && !video,
+      tx: document.body ? (document.body.innerText || '').slice(0, 40000) : '',
     });
   });
 

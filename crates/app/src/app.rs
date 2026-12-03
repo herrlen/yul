@@ -23,8 +23,10 @@ use wry::WebContext;
 use crate::engine::{Capture, EngineEvent, Parent, Pool, Shared, ViewId, WebEngine};
 
 // Vorlade-Pool (Phase 5).
+mod ai;
 mod power;
 mod prerender;
+use ai::{AiKind, AiPanel};
 use power::PowerWatch;
 use prerender::{Adopt, PoolStats, Prerender, Signals};
 use crate::keys::{self, Action};
@@ -60,8 +62,12 @@ enum Overlay {
     Settings(Box<Settings>),
     Debug,
     Stack(Box<Stack>),
-    /// Platzhalter für Funktionen späterer Phasen.
+    /// Kurzer Hinweis.
     Notice(&'static str),
+    /// Zusammenfassung oder Antwort der KI.
+    Ai(Box<AiPanel>),
+    /// Einmaliger Hinweis vor dem ersten Senden im Web-Modus.
+    AiConsent(AiKind),
 }
 
 /// Eine WebView und der Stapel-Eintrag, den sie zeigt.
@@ -231,6 +237,10 @@ pub struct Lenny {
     updater: Updater,
     restart_on_exit: bool,
 
+    /// Eingabefeld für den API-Key (Web-Modus); wird beim Speichern in die Keychain geschrieben.
+    ai_key_input: String,
+    ai_key_saved: bool,
+
     // Messwerte für das Debug-Panel.
     t0: Instant,
     frames: u64,
@@ -327,6 +337,8 @@ impl Lenny {
             power: PowerWatch::start(cc.egui_ctx.clone()),
             updater: Updater::start(cc.egui_ctx.clone()),
             restart_on_exit: false,
+            ai_key_input: String::new(),
+            ai_key_saved: crate::keychain::ai_key().is_some(),
             omnibox: current_url.clone(),
             current_url,
             store,
@@ -800,6 +812,7 @@ impl Lenny {
 
     fn on_captured(&mut self, view: ViewId, cap: Capture) {
         self.capturing.remove(&view);
+        self.ai_on_captured(view, &cap);
         let live = cap
             .state
             .as_ref()
@@ -1351,9 +1364,13 @@ impl Lenny {
                 }
             }
             Action::SwitchEngine => self.switch_engine(),
-            Action::Summarize => self.toggle_notice(
-                "Zusammenfassen (Strg+J) kommt in Phase 6 mit dem KI-Schalter. Die KI ist aus.",
-            ),
+            Action::Summarize => {
+                if matches!(self.overlay, Overlay::Ai(_) | Overlay::AiConsent(_)) {
+                    self.overlay = Overlay::None;
+                } else {
+                    self.start_ai(AiKind::Summarize);
+                }
+            }
             Action::Back => self.with_engine(WebEngine::back),
             Action::Forward => self.with_engine(WebEngine::forward),
             Action::Reload => self.with_engine(WebEngine::reload),
@@ -1393,6 +1410,16 @@ impl Lenny {
     }
 
     fn submit_omnibox(&mut self) {
+        // `?` am Anfang: Frage zur aktuellen Seite an die KI.
+        if let Some(q) = self.omnibox.trim().strip_prefix('?') {
+            let q = q.trim().to_owned();
+            self.end_editing(false);
+            self.omnibox.clone_from(&self.current_url);
+            if !q.is_empty() {
+                self.start_ai(AiKind::Question(q));
+            }
+            return;
+        }
         let target = match self.selected.and_then(|i| self.suggestions.get(i)) {
             Some(s) => Some(s.url.clone()),
             None => omnibox::to_url(&self.omnibox, &self.settings.search_template),
@@ -1407,6 +1434,10 @@ impl Lenny {
 
     fn refresh_suggestions(&mut self) {
         self.selected = None;
+        if self.omnibox.trim_start().starts_with('?') {
+            self.suggestions.clear(); // Frage an die KI, keine Adresse
+            return;
+        }
         self.suggestions = self
             .store
             .suggest(&self.omnibox, MAX_SUGGESTIONS)
@@ -1517,7 +1548,22 @@ impl Lenny {
             if self.compiler_badge(ui) {
                 self.toggle_full_load();
             }
-            ai_switch(ui, &self.settings);
+            if ai_switch(ui, &self.settings) {
+                use lenny_core::AiMode;
+                self.settings.ai_mode = match self.settings.ai_mode {
+                    AiMode::Off => AiMode::Local,
+                    AiMode::Local => AiMode::Web,
+                    AiMode::Web => AiMode::Off,
+                };
+                if let Err(e) = self.settings.save(&self.store) {
+                    log::error!("Einstellungen speichern: {e:#}");
+                }
+                if self.settings.ai_mode == AiMode::Off
+                    && matches!(self.overlay, Overlay::Ai(_) | Overlay::AiConsent(_))
+                {
+                    self.overlay = Overlay::None;
+                }
+            }
         });
     }
 
@@ -1627,6 +1673,8 @@ impl Lenny {
             Overlay::Debug => self.debug_ui(ui),
             Overlay::Settings(_) => self.settings_ui(ui),
             Overlay::Stack(_) => self.stack_ui(ui),
+            Overlay::Ai(_) => self.ai_ui(ui),
+            Overlay::AiConsent(_) => self.ai_consent_ui(ui),
         }
         if ui.input(|i| i.key_pressed(Key::Escape)) && !self.editing {
             self.overlay = Overlay::None;
@@ -1679,17 +1727,93 @@ impl Lenny {
                 ui.checkbox(&mut draft.restore_last_page, "Beim Start die zuletzt angezeigte Seite zurückholen");
                 ui.end_row();
 
-                ui.label("KI");
-                ui.add_enabled_ui(false, |ui| {
+                {
+                    use lenny_core::AiMode;
+                    ui.label("KI");
                     ui.horizontal(|ui| {
-                        let _ = ui.radio(true, "Aus");
-                        let _ = ui.radio(false, "Lokal");
-                        let _ = ui.radio(false, "Web");
+                        ui.radio_value(&mut draft.ai_mode, AiMode::Off, "Aus");
+                        ui.radio_value(&mut draft.ai_mode, AiMode::Local, "Lokal");
+                        ui.radio_value(&mut draft.ai_mode, AiMode::Web, "Web");
                     });
-                })
-                .response
-                .on_disabled_hover_text("Der KI-Schalter kommt in Phase 6.");
-                ui.end_row();
+                    ui.end_row();
+
+                    ui.label("");
+                    ui.label(
+                        RichText::new(match draft.ai_mode {
+                            AiMode::Off => "Kein KI-Code läuft. Strg+J und ? in der Omnibox sind aus.",
+                            AiMode::Local => "Seiteninhalte bleiben auf diesem Rechner (Ollama, LM Studio, llama.cpp-Server).",
+                            AiMode::Web => "Seitentext, Titel und URL gehen beim Auslösen an den Web-Endpunkt.",
+                        })
+                        .small()
+                        .weak(),
+                    );
+                    ui.end_row();
+
+                    ui.label("Lokal: Endpunkt");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut draft.ai_local_url)
+                            .desired_width(420.0)
+                            .hint_text(lenny_core::ai::DEFAULT_LOCAL_URL),
+                    )
+                    .on_hover_text("OpenAI-kompatibel, nur localhost/127.0.0.1. Ollama: http://127.0.0.1:11434/v1, LM Studio: http://127.0.0.1:1234/v1");
+                    ui.end_row();
+                    if !lenny_core::ai::is_local_endpoint(&draft.ai_local_url) {
+                        ui.label("");
+                        ui.colored_label(Color32::LIGHT_RED, "Nur Adressen auf diesem Rechner (localhost, 127.0.0.1).");
+                        ui.end_row();
+                    }
+
+                    ui.label("Lokal: Modell");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut draft.ai_local_model)
+                            .desired_width(420.0)
+                            .hint_text("leer = erstes verfügbare Modell, z. B. qwen3:4b"),
+                    );
+                    ui.end_row();
+
+                    ui.label("Web: Endpunkt");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut draft.ai_web_url)
+                            .desired_width(420.0)
+                            .hint_text("https://api.anbieter.example/v1"),
+                    )
+                    .on_hover_text("OpenAI-kompatibel (Cloud-API oder eigener GPU-Server)");
+                    ui.end_row();
+
+                    ui.label("Web: Modell");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut draft.ai_web_model)
+                            .desired_width(420.0)
+                            .hint_text("leer = erstes verfügbare Modell"),
+                    );
+                    ui.end_row();
+
+                    ui.label("Web: API-Key");
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.ai_key_input)
+                                .password(true)
+                                .desired_width(300.0)
+                                .hint_text(if self.ai_key_saved { "gespeichert – leer lassen = behalten" } else { "nicht gesetzt" }),
+                        );
+                        if self.ai_key_saved && ui.button("Löschen").clicked() {
+                            action = Some("delete_ai_key");
+                        }
+                    })
+                    .response
+                    .on_hover_text("Liegt in der Windows-Anmeldeinformationsverwaltung, nicht in der Lenny-Datenbank.");
+                    ui.end_row();
+
+                    ui.label("Gesperrte Domains");
+                    ui.add(
+                        egui::TextEdit::multiline(&mut draft.ai_blocked)
+                            .desired_width(420.0)
+                            .desired_rows(5)
+                            .font(egui::TextStyle::Monospace),
+                    )
+                    .on_hover_text("Eine Domain pro Zeile (gilt auch für Subdomains), # = Kommentar. Dort ist die KI nie aktiv, auch nicht lokal.");
+                    ui.end_row();
+                }
 
                 ui.label("Seiten-Compiler");
                 ui.checkbox(&mut draft.compiler_enabled, "Werbung/Tracker filtern, Cookie-Banner ablehnen");
@@ -1822,6 +1946,17 @@ impl Lenny {
                         s.search_template = lenny_core::settings::DEFAULT_SEARCH.to_owned();
                     }
                     s.last_url.clone_from(&self.settings.last_url);
+                    // Neue Endpunkt-Adresse = neuer Empfänger: Hinweis erneut zeigen.
+                    if s.ai_web_url.trim() != self.settings.ai_web_url.trim() {
+                        s.ai_web_confirmed = false;
+                    }
+                    let key = std::mem::take(&mut self.ai_key_input);
+                    if !key.trim().is_empty() {
+                        match crate::keychain::set_ai_key(key.trim()) {
+                            Ok(()) => self.ai_key_saved = true,
+                            Err(e) => log::error!("API-Key speichern: {e:#}"),
+                        }
+                    }
                     if let Err(e) = s.save(&self.store) {
                         log::error!("Einstellungen speichern: {e:#}");
                     }
@@ -1834,7 +1969,14 @@ impl Lenny {
                     self.pool_dirty = true;
                 }
             }
-            Some("cancel") => self.overlay = Overlay::None,
+            Some("cancel") => {
+                self.ai_key_input.clear();
+                self.overlay = Overlay::None;
+            }
+            Some("delete_ai_key") => match crate::keychain::set_ai_key("") {
+                Ok(()) => self.ai_key_saved = false,
+                Err(e) => log::error!("API-Key löschen: {e:#}"),
+            },
             Some("update_filters") => {
                 let _ = self.filter_force.send(());
                 self.filter_status = "Aktualisierung angefordert …".into();
@@ -2142,6 +2284,7 @@ impl eframe::App for Lenny {
             self.run_action(a);
         }
         self.snapshot_housekeeping();
+        self.poll_ai();
         self.update_pool();
         // Neue Vorladungen sofort melden – der nächste Frame kann Sekunden entfernt sein.
         if let Some(h) = &self.servo {
@@ -2272,13 +2415,22 @@ pub fn fmt_age(unix_secs: u64) -> String {
     }
 }
 
-fn ai_switch(ui: &mut egui::Ui, settings: &Settings) {
-    let (text, tip) = match settings.ai_mode {
-        lenny_core::AiMode::Off => ("KI aus", "KI ist aus – es läuft kein Modell."),
-        lenny_core::AiMode::Local => ("KI lokal", "KI läuft auf diesem Gerät."),
-        lenny_core::AiMode::Web => ("KI Web", "KI-Anfragen gehen an den konfigurierten Endpunkt."),
+/// KI-Schalter in der Leiste (Aus → Lokal → Web). `true` = angeklickt.
+fn ai_switch(ui: &mut egui::Ui, settings: &Settings) -> bool {
+    use lenny_core::AiMode;
+    let tip = match settings.ai_mode {
+        AiMode::Off => "KI ist aus – es läuft kein Modell. Klick: Lokal",
+        AiMode::Local => "KI lokal – Seiteninhalte bleiben auf diesem Rechner. Klick: Web",
+        AiMode::Web => "KI Web – Anfragen gehen an den eingestellten Endpunkt. Klick: Aus",
     };
-    ui.label(RichText::new(text).small().weak().strikethrough()).on_hover_text(tip);
+    let text = match settings.ai_mode {
+        AiMode::Off => RichText::new("KI aus").small().weak().strikethrough(),
+        AiMode::Local => RichText::new("💻 KI lokal").small().color(Color32::from_rgb(80, 190, 120)),
+        AiMode::Web => RichText::new("☁ KI Web").small().color(Color32::from_rgb(90, 160, 255)),
+    };
+    ui.add(egui::Label::new(text).sense(egui::Sense::click()))
+        .on_hover_text(format!("{tip}\nStrg+J: Seite zusammenfassen · ? in der Omnibox: Frage zur Seite"))
+        .clicked()
 }
 
 fn setup_style(ctx: &egui::Context) {

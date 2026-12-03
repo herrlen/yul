@@ -87,6 +87,9 @@ pub struct PageState {
     /// Servo meldet „spielt“ ohne Ton-Information – so lässt sich das aussortieren.
     #[serde(rename = "mq")]
     pub muted_only: bool,
+    /// Sichtbarer Seitentext (gekürzt) – für die KI-Funktionen.
+    #[serde(rename = "tx")]
+    pub text: String,
 }
 
 impl PageState {

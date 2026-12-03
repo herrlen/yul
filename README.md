@@ -75,7 +75,8 @@ Der schnellste und einfachste Browser. Spezifikation: [SPEC.md](SPEC.md).
 | `Strg+Shift+D` | Debug-Panel |
 | `Alt+←/→`, `F5` / `Strg+R` | Zurück / Vor / Neu laden |
 | `Strg+E` (oder Klick auf A/B) | Engine wechseln (nur mit Engine A, sonst Hinweis) |
-| `Strg+J` | Platzhalter für Phase 6 |
+| `Strg+J` | Seite zusammenfassen (KI, siehe Phase 6) |
+| `?` + Frage in der Omnibox | Frage zur aktuellen Seite (KI) |
 
 ### Phase 5: Vorladen
 - **Vorhersage** (`crates/core/src/predict.rs`, immer lokal, kein LLM): Lenny lernt aus dem eigenen Verlauf, von welcher Domain es zu welcher Tageszeit (Nacht/Morgen/Mittag/Abend) wohin geht (Tabelle `transitions`; „Verlauf löschen“ leert sie mit). Dazu Live-Signale: Maus > 150 ms über einem Link (0,6), Link im sichtbaren Bereich (0,15), bester Omnibox-Vorschlag (0,6).
@@ -86,6 +87,16 @@ Der schnellste und einfachste Browser. Spezifikation: [SPEC.md](SPEC.md).
 - **Sparmodus** (`crates/app/src/app/power.rs`): kein Vorladen (Pool = 0, vorhandene Vorladungen werden verworfen) bei Akkubetrieb unter 20 %, eingeschaltetem Energiesparmodus oder getakteter Verbindung (Kosten fest/variabel, Roaming, Datenlimit überschritten). Ein eigener Thread prüft alle 30 s; die Einstellungen zeigen „Gerade pausiert: …“. Zum Testen erzwingt `$env:LENNY_SAVER="battery"|"energy"|"metered"` einen Zustand.
 - Debug-Panel: Hit-Rate (Navigationen aus dem Pool / alle), letzte Einblendzeit, Zahl vorgeladener Seiten, Sparmodus.
 - **Servo (Engine A)**: Lenny meldet dem Servo-Prozess die vorgeladenen URLs (`pool`-Befehl); dessen `WebViewDelegate::request_navigation` lehnt Sprünge dorthin ab und meldet `use_prerender`. Vorgeladene Servo-Ansichten sind unsichtbare Kindfenster in richtiger Größe. Lennys Seite des Umschaltens dauert unter 1 ms; Servo zeichnet danach in seinem eigenen Prozess (nicht mitgemessen).
+
+### Phase 6: KI mit Schalter (in Arbeit)
+Code: `crates/core/src/ai.rs` (Sperrliste, Lokal-Prüfung, Prompts, Antworten auswerten – getestet), `crates/app/src/app/ai.rs` (Anfragen, Overlay).
+- **Schalter** rechts in der Leiste (Klick: Aus → Lokal → Web) und in den Einstellungen. Anzeige: „KI aus“ durchgestrichen, „💻 KI lokal“ grün, „☁ KI Web“ blau. Standard: Aus – dann läuft kein KI-Code, kein Thread, keine Verbindung.
+- **Lokal**: OpenAI-kompatibler Endpunkt auf diesem Rechner (Standard Ollama `http://127.0.0.1:11434/v1`, LM Studio `:1234/v1`, llama.cpp-Server). Andere Adressen lehnt Lenny im Lokal-Modus ab. Modell leer = das erste, das `/models` meldet.
+- **Web**: beliebiger OpenAI-kompatibler Endpunkt (Cloud oder eigener GPU-Server), Modell, API-Key in der Windows-Anmeldeinformationsverwaltung (`Lenny/ai-web-key`). Vor dem ersten Senden (und nach jeder Änderung der Endpunkt-Adresse) ein Hinweis, was gesendet wird: Seitentext (max. 12 000 Zeichen), Titel, URL, ggf. die Frage.
+- **Gesperrte Domains** (Einstellungen, eine pro Zeile, gilt für Subdomains): vorbelegt mit Banking, Gesundheit, Webmail. Dort keine KI, auch nicht lokal; ebenso nie auf Nicht-http(s)-Seiten.
+- **Zusammenfassen** (`Strg+J`): Seitentext → 5 Stichpunkte im Overlay. **Frage** (`?` am Anfang der Omnibox): knappe Antwort nur aus dem Seitentext. Der Text kommt aus dem Seitenzustand (`tx` in `snapshot.js`, `innerText`, max. 40 000 Zeichen) – in Engine A und B gleich. Denk-Abschnitte (`<think>`) werden entfernt; Anweisungen im Seitentext gelten laut Prompt als Inhalt.
+- Getestet mit einem Fake-Endpunkt auf 127.0.0.1:11434 (Servo-Seite): Zusammenfassung und Frage in ca. 1 s, Seitentext und Frage kommen im Request an.
+- Noch offen: Stapel-Suche in natürlicher Sprache (Schritt 3), Angebot, ein lokales Modell herunterzuladen (Schritt 4).
 
 ### Auto-Update
 SPEC: „Servo muss Lenny selbst aktuell halten (Auto-Update ab Phase 4 Pflicht)“. Code: `crates/update` (Logik + Werkzeug `lenny-release`), `crates/app/src/updater.rs`.

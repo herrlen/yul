@@ -77,13 +77,14 @@ Der schnellste und einfachste Browser. Spezifikation: [SPEC.md](SPEC.md).
 | `Strg+E` (oder Klick auf A/B) | Engine wechseln (nur mit Engine A, sonst Hinweis) |
 | `Strg+J` | Platzhalter für Phase 6 |
 
-### Phase 5: Vorladen (in Arbeit)
+### Phase 5: Vorladen
 - **Vorhersage** (`crates/core/src/predict.rs`, immer lokal, kein LLM): Lenny lernt aus dem eigenen Verlauf, von welcher Domain es zu welcher Tageszeit (Nacht/Morgen/Mittag/Abend) wohin geht (Tabelle `transitions`; „Verlauf löschen“ leert sie mit). Dazu Live-Signale: Maus > 150 ms über einem Link (0,6), Link im sichtbaren Bereich (0,15), bester Omnibox-Vorschlag (0,6).
   - Score = `1 − (1 − Modell) × (1 − Signal)`, vorgeladen ab 0,6. Abweichung von der SPEC („Modell × Signal“): sonst würde ein nie besuchter Link selbst bei langem Verharren nie vorgeladen.
   - Nie vorgeladen: Nicht-http(s), Zugangsdaten in der URL, Aktionswörter in Pfad oder Query (`logout`, `delete`, `buy`, `checkout`, `confirm`, `cart`, `warenkorb`, `kasse` …).
 - **Pool**: bis zu 2 unsichtbare Ansichten (Einstellungen → „Vorladen“, 0–4), schon in der richtigen Größe. Ungenutzte verfallen nach 30 s. Vorgeladene Seiten zählen erst als Besuch, wenn sie gezeigt werden.
 - **Einblenden**: Ein Link-Klick (oder eine JS-Navigation) zu einer vorgeladenen URL wird im Navigations-Handler der Engine abgebrochen, Lenny blendet stattdessen die fertige Ansicht ein; ebenso die Omnibox. Die bisherige Seite wird dabei wie bei der Omnibox geparkt (eigener Stapel-Eintrag). Gemessen bis zum Sichtbarschalten: ca. 9 ms (Link-Klick und Omnibox, Ziel < 16 ms). Datenbank und Schließen der alten Ansicht folgen im nächsten Frame.
-- Debug-Panel: Hit-Rate (Navigationen aus dem Pool / alle), letzte Einblendzeit, Zahl vorgeladener Seiten.
+- **Sparmodus** (`crates/app/src/app/power.rs`): kein Vorladen (Pool = 0, vorhandene Vorladungen werden verworfen) bei Akkubetrieb unter 20 %, eingeschaltetem Energiesparmodus oder getakteter Verbindung (Kosten fest/variabel, Roaming, Datenlimit überschritten). Ein eigener Thread prüft alle 30 s; die Einstellungen zeigen „Gerade pausiert: …“. Zum Testen erzwingt `$env:LENNY_SAVER="battery"|"energy"|"metered"` einen Zustand.
+- Debug-Panel: Hit-Rate (Navigationen aus dem Pool / alle), letzte Einblendzeit, Zahl vorgeladener Seiten, Sparmodus.
 - **Servo (Engine A)**: Lenny meldet dem Servo-Prozess die vorgeladenen URLs (`pool`-Befehl); dessen `WebViewDelegate::request_navigation` lehnt Sprünge dorthin ab und meldet `use_prerender`. Vorgeladene Servo-Ansichten sind unsichtbare Kindfenster in richtiger Größe. Lennys Seite des Umschaltens dauert unter 1 ms; Servo zeichnet danach in seinem eigenen Prozess (nicht mitgemessen).
 
 ## Bauen

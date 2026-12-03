@@ -58,8 +58,11 @@ impl PoolStats {
 }
 
 impl Lenny {
-    /// Wie viele Seiten gerade vorgeladen werden dürfen.
+    /// Wie viele Seiten gerade vorgeladen werden dürfen (0 im Sparmodus).
     pub(super) fn pool_size(&self) -> usize {
+        if self.power.current().reason().is_some() {
+            return 0;
+        }
         usize::from(self.settings.prerender_pool.min(predict::MAX_POOL))
     }
 

@@ -55,6 +55,11 @@ docker run --rm `
   -v lenny-target:/target `
   lenny-build sh -c $cmd
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
-Get-ChildItem $out -File | Copy-Item -Destination $dist -Force
-Get-ChildItem $out -File | ForEach-Object { Write-Host "$($_.Name) -> $dist" }
+foreach ($f in Get-ChildItem $out -File) {
+  $target = Join-Path $dist $f.Name
+  # Unveränderte Dateien (z. B. WebView2Loader.dll) nicht anfassen – eine laufende Instanz sperrt sie.
+  if ((Test-Path $target) -and (Get-FileHash $target).Hash -eq (Get-FileHash $f.FullName).Hash) { continue }
+  Copy-Item $f.FullName $target -Force
+  Write-Host "$($f.Name) -> $dist"
+}
 exit 0

@@ -23,7 +23,9 @@ use wry::WebContext;
 use crate::engine::{Capture, EngineEvent, Parent, Pool, Shared, ViewId, WebEngine};
 
 // Vorlade-Pool (Phase 5).
+mod power;
 mod prerender;
+use power::PowerWatch;
 use prerender::{Adopt, PoolStats, Prerender, Signals};
 use crate::keys::{self, Action};
 use crate::servo_host::ServoHost;
@@ -221,6 +223,8 @@ pub struct Lenny {
     close_later: Vec<ViewId>,
     /// Gerade eingeblendete Vorladung (Buchführung folgt nach dem Sichtbarschalten).
     adopt: Option<Adopt>,
+    /// Akku, Energiesparmodus, getaktete Verbindung → Pool = 0.
+    power: PowerWatch,
 
     // Messwerte für das Debug-Panel.
     t0: Instant,
@@ -315,6 +319,7 @@ impl Lenny {
             page_bounds: None,
             close_later: Vec::new(),
             adopt: None,
+            power: PowerWatch::start(cc.egui_ctx.clone()),
             omnibox: current_url.clone(),
             current_url,
             store,
@@ -1252,6 +1257,9 @@ impl Lenny {
             self.expire_snapshots();
         }
         self.expire_pool();
+        if self.power.changed() {
+            self.pool_dirty = true;
+        }
 
         if let Some(r) = &self.reveal {
             let done = r.ready_at.is_some_and(|t| now >= t) || r.started.elapsed() > REVEAL_DEADLINE;
@@ -1619,6 +1627,7 @@ impl Lenny {
     }
 
     fn settings_ui(&mut self, ui: &mut egui::Ui) {
+        let saver = self.power.current();
         let Overlay::Settings(draft) = &mut self.overlay else { return };
         let mut action = None;
         egui::ScrollArea::vertical().show(ui, |ui| {
@@ -1680,6 +1689,11 @@ impl Lenny {
                     );
                 });
                 ui.end_row();
+                if let Some(r) = saver.reason() {
+                    ui.label("");
+                    ui.label(RichText::new(format!("Gerade pausiert: {r}")).weak());
+                    ui.end_row();
+                }
             });
 
             ui.add_space(16.0);
@@ -1927,6 +1941,8 @@ impl Lenny {
                 &format!("{pooled} von {} (gesamt {}, verfallen {})", self.pool_size(), ps.created, ps.expired),
                 "–",
             );
+            let saver = self.power.current().reason().map_or("aus".to_owned(), |r| format!("an ({r})"));
+            row(ui, "Sparmodus (kein Vorladen)", &saver, "–");
             let c = self.compiler.borrow();
             let rate = c.session.third_party_block_rate().map_or("–".to_owned(), |r| format!("{r:.0} %"));
             row(ui, "Blockierte Drittanbieter-Requests (Sitzung)", &rate, "> 40 %");

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use egui::{Color32, ColorImage, Key, Modifiers, RichText, TextureHandle, TextureOptions};
 use yul_core::search::{self, TimeRange};
-use yul_core::snapshot::{LiveReason, SnapshotFiles};
+use yul_core::snapshot::{LiveReason, SnapshotFiles, THUMB_WIDTH};
 use yul_core::{Snapshot, Store};
 
 /// KI-Teil der Suche: gespeicherte Vektoren und eine Funktion, die die Anfrage einbettet
@@ -41,6 +41,35 @@ pub fn decode_webp(bytes: &[u8]) -> Option<ColorImage> {
     } else {
         ColorImage::from_rgb(size, &buf)
     })
+}
+
+/// Verkleinert ein Bild auf höchstens [`THUMB_WIDTH`] Pixel Breite (Mittelwert je Block).
+fn shrink(img: ColorImage) -> ColorImage {
+    let [w, h] = img.resolution();
+    let factor = (w as f64 / THUMB_WIDTH).ceil() as usize;
+    if factor <= 1 || h == 0 {
+        return img;
+    }
+    let (nw, nh) = (w / factor, (h / factor).max(1));
+    let mut px = Vec::with_capacity(nw * nh);
+    for y in 0..nh {
+        for x in 0..nw {
+            let mut sum = [0u32; 4];
+            let mut n = 0;
+            for sy in y * factor..((y + 1) * factor).min(h) {
+                for sx in x * factor..(x + 1) * factor {
+                    let c = img.pixels()[sy * w + sx].to_array();
+                    for (s, v) in sum.iter_mut().zip(c) {
+                        *s += u32::from(v);
+                    }
+                    n += 1;
+                }
+            }
+            let [r, g, b, a] = sum.map(|s| (s / n.max(1)) as u8);
+            px.push(egui::Color32::from_rgba_premultiplied(r, g, b, a));
+        }
+    }
+    ColorImage::new([nw, nh], px)
 }
 
 fn now_ms() -> i64 {
@@ -226,11 +255,12 @@ impl Stack {
         let ctx2 = ctx.clone();
         let spawned = std::thread::Builder::new().name("yul-thumbs".into()).spawn(move || {
             for (id, thumb, full) in jobs {
-                // Ohne Vorschaubild tut es zur Not der große Screenshot.
-                let img = std::fs::read(&thumb)
-                    .or_else(|_| std::fs::read(&full))
-                    .ok()
-                    .and_then(|b| decode_webp(&b));
+                // Ohne Vorschaubild (Engine B nimmt keins mehr auf) wird der große
+                // Screenshot verkleinert.
+                let img = match std::fs::read(&thumb) {
+                    Ok(b) => decode_webp(&b),
+                    Err(_) => std::fs::read(&full).ok().and_then(|b| decode_webp(&b)).map(shrink),
+                };
                 if tx.send((id, img)).is_err() {
                     return;
                 }

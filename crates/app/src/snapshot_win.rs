@@ -2,7 +2,10 @@
 //!
 //! 1. Gleichzeitig: Seitenzustand per `ExecuteScript` (Scroll-Position, Formulare,
 //!    Live-Hinweise) und Viewport-Screenshot per DevTools `Page.captureScreenshot` als WebP
-//! 2. Vorschaubild für den Stapel (derselbe Ausschnitt, verkleinert)
+//!
+//! Kein eigener Vorschaubild-Screenshot: `Page.captureScreenshot` mit `clip` + `scale`
+//! skaliert die sichtbare Seite dafür kurz um – das flackerte 1,5 s nach jedem Laden und
+//! danach alle 30 s. Der Stapel verkleinert stattdessen den großen Screenshot.
 //!
 //! Alles läuft asynchron auf dem UI-Thread; am Ende wird `done` genau einmal aufgerufen.
 
@@ -11,7 +14,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use base64::Engine as _;
-use yul_core::snapshot::{CAPTURE_JS, PageState, THUMB_WIDTH};
+use yul_core::snapshot::{CAPTURE_JS, PageState};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{CallDevToolsProtocolMethodCompletedHandler, ExecuteScriptCompletedHandler};
 use windows::core::{BOOL, HSTRING, Interface, w};
@@ -23,8 +26,7 @@ struct Job {
     core: ICoreWebView2,
     cap: Capture,
     started: Instant,
-    with_images: bool,
-    /// Offene Schritte der ersten Runde (Seitenzustand, Viewport-Screenshot).
+    /// Offene Schritte (Seitenzustand, Viewport-Screenshot).
     waiting: u8,
     done: Box<dyn FnOnce(Capture)>,
 }
@@ -43,11 +45,10 @@ pub fn capture(view: &wry::WebView, with_images: bool, done: Box<dyn FnOnce(Capt
         }
     }
     let waiting = if with_images { 2 } else { 1 };
-    let job = Job { core: core.clone(), cap, started: Instant::now(), with_images, waiting, done };
+    let job = Job { core: core.clone(), cap, started: Instant::now(), waiting, done };
     let slot: Slot = Rc::new(RefCell::new(Some(job)));
 
-    // Seitenzustand und Screenshot laufen parallel; das Vorschaubild braucht danach die
-    // Scroll-Position aus dem Zustand.
+    // Seitenzustand und Screenshot laufen parallel.
     let s = slot.clone();
     let handler = ExecuteScriptCompletedHandler::create(Box::new(move |hr, json| {
         if hr.is_ok() {
@@ -69,12 +70,10 @@ pub fn capture(view: &wry::WebView, with_images: bool, done: Box<dyn FnOnce(Capt
 fn step_done(slot: &Slot) {
     let rest = slot.borrow_mut().as_mut().map(|j| {
         j.waiting = j.waiting.saturating_sub(1);
-        (j.waiting, j.with_images)
+        j.waiting
     });
-    match rest {
-        Some((0, true)) => screenshot_thumb(slot),
-        Some((0, false)) => finish(slot),
-        _ => {}
+    if rest == Some(0) {
+        finish(slot);
     }
 }
 
@@ -91,21 +90,6 @@ fn finish(slot: &Slot) {
         cap.took = job.started.elapsed();
         (job.done)(cap);
     }
-}
-
-fn screenshot_thumb(slot: &Slot) {
-    let viewport = slot.borrow().as_ref().and_then(|j| j.cap.state.as_ref().map(|s| (s.x, s.y, s.w, s.h)));
-    let Some((x, y, w, h)) = viewport.filter(|v| v.2 > 0.0 && v.3 > 0.0) else {
-        return finish(slot);
-    };
-    // Der Ausschnitt ist in Dokument-Koordinaten (CSS-Pixel), also inklusive Scroll-Position.
-    let params = serde_json::json!({
-        "format": "webp",
-        "quality": 60,
-        "clip": { "x": x, "y": y, "width": w, "height": h, "scale": (THUMB_WIDTH / w).min(1.0) },
-    })
-    .to_string();
-    devtools_screenshot(slot, &params, |c, bytes| c.thumb = Some(bytes), finish);
 }
 
 /// Ruft `Page.captureScreenshot` auf, speichert das Bild per `store` und macht mit `next` weiter.

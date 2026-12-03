@@ -1510,9 +1510,14 @@ impl Yul {
                 self.select_all_pending = false;
             }
             let update_ready = self.updater.ready();
-            let mut right_width = 64.0 + 56.0 + 62.0; // KI-Schalter + Compiler-Schild + Stapel
+            // Platz rechts: „ Stapel “, „ Filter 999 “, „ KI lokal “ (+ „ Update “) in
+            // Monospace-Zeichen gemessen – zu knapp geschätzt, wird das letzte Schild abgeschnitten.
+            let mono = egui::TextStyle::Monospace.resolve(ui.style());
+            let char_w = ui.fonts_mut(|f| f.glyph_width(&mono, 'M'));
+            let spacing = ui.spacing().item_spacing.x;
+            let mut right_width = (8.0 + 12.0 + 10.0) * char_w + 4.0 * spacing + 8.0;
             if update_ready.is_some() {
-                right_width += 66.0;
+                right_width += 8.0 * char_w + spacing;
             }
             let edit = egui::TextEdit::singleline(&mut self.omnibox)
                 .id(self.omnibox_id)
@@ -1597,8 +1602,9 @@ impl Yul {
             Some(p) => {
                 let kind = p.engine.kind;
                 let name = match kind {
+                    EngineKind::A if p.engine.is_servo() => "Engine A – Servo (Yuls eigene, schnelle Engine)",
                     EngineKind::A => "Engine A – Platzhalter für Servo (eigenes WebView2-Profil)",
-                    EngineKind::B => "Engine B – System-WebView",
+                    EngineKind::B => "Engine B – Edge-WebView (für Seiten, die in Servo nicht laufen)",
                 };
                 let color = match (&p.route, kind) {
                     (Route::Fallback(_), _) => Color32::from_rgb(230, 170, 60),
@@ -2516,10 +2522,11 @@ fn ai_switch(ui: &mut egui::Ui, settings: &Settings) -> bool {
         AiMode::Local => "KI lokal – Seiteninhalte bleiben auf diesem Rechner. Klick: Web",
         AiMode::Web => "KI Web – Anfragen gehen an den eingestellten Endpunkt. Klick: Aus",
     };
+    // Gleicher Stil wie „Stapel“ und „Filter“, damit alle Schilder gleich gut lesbar sind.
     let text = match settings.ai_mode {
-        AiMode::Off => RichText::new("KI aus").small().weak().strikethrough(),
-        AiMode::Local => RichText::new("💻 KI lokal").small().color(Color32::from_rgb(80, 190, 120)),
-        AiMode::Web => RichText::new("☁ KI Web").small().color(Color32::from_rgb(90, 160, 255)),
+        AiMode::Off => RichText::new(" KI aus ").monospace().color(Color32::LIGHT_GRAY),
+        AiMode::Local => RichText::new(" KI lokal ").monospace().color(Color32::BLACK).background_color(Color32::from_rgb(80, 190, 120)),
+        AiMode::Web => RichText::new(" KI Web ").monospace().color(Color32::BLACK).background_color(Color32::from_rgb(90, 160, 255)),
     };
     ui.add(egui::Label::new(text).sense(egui::Sense::click()))
         .on_hover_text(format!("{tip}\nStrg+J: Seite zusammenfassen · ? in der Omnibox: Frage zur Seite"))

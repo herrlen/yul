@@ -52,12 +52,33 @@ foreach ($line in Get-Content "$work\uploads.txt") {
   catch { Copy-Item $local $dest }
   $assets += $dest
 }
+# Zum Herunterladen für Menschen: alles in einem ZIP mit festem Namen, damit
+# https://github.com/<repo>/releases/latest/download/Yul-Windows-x64.zip immer die neueste
+# Version liefert. Entpacken, yul.exe starten – Updates holt Yul danach selbst.
+$zipName = 'Yul-Windows-x64.zip'
+$zipDir = Join-Path $work 'zip\Yul'
+New-Item -ItemType Directory -Force $zipDir | Out-Null
+Get-ChildItem $dist -Force | Where-Object { $_.Name -notin 'old', 'ki', 'yul-debug.exe' -and $_.Name -notlike '*.lenny-old' -and $_.Name -notlike '*.yul-old' } |
+  Copy-Item -Destination $zipDir -Recurse -Force
+$zip = Join-Path "$work\assets" $zipName
+Compress-Archive -Path $zipDir -DestinationPath $zip -CompressionLevel Optimal -Force
+$assets += $zip
+Write-Host "${zipName}: $([math]::Round((Get-Item $zip).Length / 1MB)) MB"
 if ($DryRun) { Write-Host "Trockenlauf: $($assets.Count) Dateien + Manifest lägen in $work"; exit 0 }
 
 # 4) Als Entwurf anlegen, hochladen, erst dann veröffentlichen – sonst sähe Yul ein
 #    „neuestes“ Release ohne Manifest.
 $title = "Yul $version"
-$body = if ($Notes) { $Notes } else { $title }
+$install = @"
+## Installieren (Windows 10/11, 64 Bit)
+
+1. **[$zipName](https://github.com/$repo/releases/latest/download/$zipName)** herunterladen
+2. Entpacken, z. B. nach ``%LOCALAPPDATA%\Programs\Yul``
+3. ``yul.exe`` starten. Windows warnt beim ersten Start („Der Computer wurde durch Windows geschützt“), weil Yul noch nicht signiert ist: **Weitere Informationen → Trotzdem ausführen**.
+
+Updates lädt Yul danach selbst. Die übrigen Dateien dieses Releases sind für den Auto-Updater.
+"@
+$body = if ($Notes) { "$Notes`n`n$install" } else { $install }
 gh release create $tag --repo $repo --draft --title $title --notes $body
 if ($LASTEXITCODE) { Fail 'Release anlegen fehlgeschlagen' }
 for ($i = 0; $i -lt $assets.Count; $i += 20) {

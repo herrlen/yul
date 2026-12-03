@@ -1,4 +1,5 @@
-# Baut lenny-servo.exe (Engine A) im Servo-Checkout auf D: und kopiert sie nach .\dist\servo.
+# Baut lenny-servo.exe (Engine A) im Servo-Checkout auf D: und kopiert sie nach D:\lenny\dist\servo
+# (bzw. $env:LENNY_DIST\servo), also neben lenny.exe.
 #   .\servo-host\build.ps1          -> Release
 # Voraussetzungen: Servo unter D:\lenny\servo (mach bootstrap gelaufen), D:\lenny\servo-env.ps1.
 $ErrorActionPreference = 'Stop'
@@ -34,9 +35,10 @@ if ($LASTEXITCODE) {
 $ErrorActionPreference = 'Stop'
 
 # 3) exe + DLLs neben Lenny legen.
-$dist = Join-Path (Split-Path $here) 'dist\servo'
+$dist = Join-Path $(if ($env:LENNY_DIST) { $env:LENNY_DIST } else { 'D:\lenny\dist' }) 'servo'
 New-Item -ItemType Directory -Force $dist | Out-Null
-Get-Process lenny-servo -ErrorAction SilentlyContinue | Stop-Process -Force
+Get-Process lenny-servo -ErrorAction SilentlyContinue |
+  Where-Object { $_.Path -like "$dist\*" } | Stop-Process -Force
 $rel = Join-Path $servo 'target\release'
 Copy-Item (Join-Path $rel 'lenny-servo.exe') $dist -Force
 Get-ChildItem $rel -Filter *.dll | Copy-Item -Destination $dist -Force

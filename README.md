@@ -35,7 +35,7 @@ Der schnellste und einfachste Browser. Spezifikation: [SPEC.md](SPEC.md).
 - **Altern:** Geparkte Seiten, die 7 Tage nicht angesehen wurden, verschwinden aus dem Stapel (der Verlauf bleibt). „Stapel leeren“ steht in den Einstellungen.
 
 ### Phase 4: Servo als Engine A, Engine-Router und Cookie-Master-Store
-- **Servo läuft in einem eigenen Prozess** (`dist\servo\lenny-servo.exe`, Quellcode in `servo-host/`). Jede A-Seite ist dort ein Kindfenster des Lenny-Fensters; Maus und Tastatur gehen direkt an Servo. Lenny und der Prozess sprechen über stdin/stdout (eine JSON-Nachricht pro Zeile).
+- **Servo läuft in einem eigenen Prozess** (`servo\lenny-servo.exe` neben `lenny.exe`, Quellcode in `servo-host/`). Jede A-Seite ist dort ein Kindfenster des Lenny-Fensters; Maus und Tastatur gehen direkt an Servo. Lenny und der Prozess sprechen über stdin/stdout (eine JSON-Nachricht pro Zeile).
   - Warum nicht im selben Prozess: Servo ist groß und jung. Ein Absturz reißt so nur Engine A mit, Lenny bleibt stehen und lädt die Seite in Engine B. Außerdem baut Lenny selbst weiter per Docker; nur der Servo-Teil braucht MSVC.
   - Lennys Seiten-Skripte (Kürzel, kosmetische Filter, Snapshot-Zustand, Health) laufen unverändert auch in Servo. `window.ipc.postMessage` wird dort über die Konsole nachgebildet.
   - **Netzwerk-Filter und Skript-Budget auch in Servo:** Der Servo-Prozess filtert jede Anfrage selbst (`WebViewDelegate::load_web_resource`) mit demselben Code wie Engine B (Crate `crates/compiler`). Die Engine liest er aus Lennys Cache (`data\filters`); Einstellungen, „vollständig laden“-Ausnahmen und neue Filterstände schickt Lenny bei jeder Änderung. Die Zahlen gehen zurück an Lenny (Schild in der Leiste, Debug-Panel). Blockierte Anfragen enden für die Seite als Netzwerkfehler.
@@ -91,13 +91,13 @@ Der schnellste und einfachste Browser. Spezifikation: [SPEC.md](SPEC.md).
 Es ist kein lokales Rust nötig. Gebaut wird im Docker-Container (Linux) mit Cross-Compile nach `x86_64-pc-windows-gnu`.
 
 ```powershell
-.\build.ps1           # Tests + Release  ->  dist\lenny.exe (+ WebView2Loader.dll)
-.\build.ps1 debug     # Debug-Build mit Konsole  ->  dist\lenny-debug.exe
+.\build.ps1           # Tests + Release  ->  D:\lenny\dist\lenny.exe (+ WebView2Loader.dll)
+.\build.ps1 debug     # Debug-Build mit Konsole  ->  D:\lenny\dist\lenny-debug.exe
 .\build.ps1 test      # nur Tests von lenny-core
 .\build.ps1 check     # clippy (-D warnings) für das Windows-Ziel
 ```
 
-`dist\WebView2Loader.dll` muss neben der exe liegen. Debug-Logs: `$env:RUST_LOG="lenny=debug"; .\dist\lenny-debug.exe`. Jede Filter-Entscheidung einzeln: `RUST_LOG=lenny_requests=debug`. Mit `$env:LENNY_DATA_DIR="C:\irgendwo"` läuft Lenny mit einem eigenen Profil, z. B. für Tests neben dem normalen.
+`WebView2Loader.dll` muss neben der exe liegen. Der Ausgabeordner liegt bewusst außerhalb von OneDrive (OneDrive hielt dort laufende exe-Dateien fest); `$env:LENNY_DIST` setzt einen anderen. Debug-Logs: `$env:RUST_LOG="lenny=debug"; D:\lenny\dist\lenny-debug.exe`. Jede Filter-Entscheidung einzeln: `RUST_LOG=lenny_requests=debug`. Mit `$env:LENNY_DATA_DIR="C:\irgendwo"` läuft Lenny mit einem eigenen Profil, z. B. für Tests neben dem normalen.
 
 Cargo-Registry und `target/` liegen in den Docker-Volumes `lenny-cargo` und `lenny-target`, nicht im OneDrive-Ordner.
 
@@ -106,7 +106,7 @@ Cargo-Registry und `target/` liegen in den Docker-Volumes `lenny-cargo` und `len
 Servo braucht MSVC und viel Platz, deshalb liegt alles dafür auf `D:\lenny` (externe Platte): Servo-Quellcode (`D:\lenny\servo`), Rust (`D:\lenny\rustup`, `D:\lenny\cargo`), Build-Ausgabe. Auf C: liegen nur Visual Studio Build Tools 2022 (C++, ATL, Windows-SDK), LLVM, CMake und Ninja.
 
 ```powershell
-.\servo-host\build.ps1   # baut lenny-servo.exe im Servo-Workspace  ->  dist\servo\ (exe + DLLs, ca. 300 MB)
+.\servo-host\build.ps1   # baut lenny-servo.exe im Servo-Workspace  ->  D:\lenny\dist\servo\ (exe + DLLs, ca. 300 MB)
 ```
 
 Das Skript hängt `servo-host/` per Junction als `ports\lenny-host` in den Servo-Workspace (und trägt es dort in `members` ein), damit die schon gebauten Servo-Teile wiederverwendet werden. Erster Servo-Build ca. 13 min, danach Sekunden. Die Umgebung für Servo-Builds setzt `D:\lenny\servo-env.ps1` (nur für die jeweilige Sitzung). `$env:LENNY_SERVO` kann auf eine andere `lenny-servo.exe` zeigen.

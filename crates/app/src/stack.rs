@@ -1,12 +1,27 @@
-//! Der Stapel (Strg+K): Rasteransicht aller geparkten Seiten, Tippen filtert.
+//! Der Stapel (Strg+K): Rasteransicht aller geparkten Seiten. Tippen sucht – in Titel,
+//! Adresse und Seitentext, mit Zeitangaben („von Dienstag“) und, wenn die KI an ist,
+//! zusätzlich über Embeddings (siehe [`yul_core::search`]).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
+use std::time::{Duration, Instant};
 
 use egui::{Color32, ColorImage, Key, Modifiers, RichText, TextureHandle, TextureOptions};
+use yul_core::search::{self, TimeRange};
 use yul_core::snapshot::{LiveReason, SnapshotFiles};
 use yul_core::{Snapshot, Store};
+
+/// KI-Teil der Suche: gespeicherte Vektoren und eine Funktion, die die Anfrage einbettet
+/// (läuft in einem eigenen Thread).
+pub struct Semantic {
+    pub vectors: Vec<(i64, Vec<f32>)>,
+    pub embed: Arc<dyn Fn(String) -> anyhow::Result<Vec<f32>> + Send + Sync>,
+}
+
+/// Erst nach dieser Tipp-Pause wird die Anfrage eingebettet.
+const EMBED_DELAY: Duration = Duration::from_millis(350);
 
 const CARD_W: f32 = 250.0;
 const IMG_H: f32 = 150.0;
@@ -26,6 +41,12 @@ pub fn decode_webp(bytes: &[u8]) -> Option<ColorImage> {
     } else {
         ColorImage::from_rgb(size, &buf)
     })
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
 }
 
 pub fn load_texture(ctx: &egui::Context, name: &str, path: &std::path::Path) -> Option<TextureHandle> {
@@ -48,11 +69,22 @@ pub struct Stack {
     thumbs: HashMap<i64, Option<TextureHandle>>,
     rx: Option<Receiver<(i64, Option<ColorImage>)>>,
     focus_id: egui::Id,
+
+    semantic: Option<Semantic>,
+    /// Lokale Zeitzone (Minuten östlich von UTC) für „gestern“, Wochentage usw.
+    offset_min: i32,
+    /// Volltext-Treffer der aktuellen Anfrage (ID, bm25).
+    fts_hits: Vec<(i64, f64)>,
+    range: Option<TimeRange>,
+    embed_due: Option<Instant>,
+    query_rx: Option<Receiver<(String, anyhow::Result<Vec<f32>>)>>,
+    /// Rangfolge enthält KI-Treffer.
+    ai_used: bool,
 }
 
 impl Stack {
     /// `exclude` ist der gerade angezeigte Eintrag – er ist nicht geparkt.
-    pub fn new(store: &Store, exclude: Option<i64>) -> Self {
+    pub fn new(store: &Store, exclude: Option<i64>, semantic: Option<Semantic>, offset_min: i32) -> Self {
         let mut s = Self {
             query: String::new(),
             items: Vec::new(),
@@ -61,6 +93,13 @@ impl Stack {
             thumbs: HashMap::new(),
             rx: None,
             focus_id: egui::Id::unique("yul-stack-filter"),
+            semantic,
+            offset_min,
+            fts_hits: Vec::new(),
+            range: None,
+            embed_due: None,
+            query_rx: None,
+            ai_used: false,
         };
         s.refresh(store);
         s
@@ -71,9 +110,102 @@ impl Stack {
     }
 
     fn refresh(&mut self, store: &Store) {
-        self.items = store.list_snapshots(&self.query, MAX_ITEMS).unwrap_or_default();
+        let q = self.query.trim().to_owned();
+        self.ai_used = false;
+        self.embed_due = None;
+        self.query_rx = None;
+        if q.is_empty() {
+            self.fts_hits.clear();
+            self.range = None;
+            self.items = store.list_snapshots("", MAX_ITEMS).unwrap_or_default();
+        } else {
+            let parsed = search::parse(&q, now_ms(), self.offset_min);
+            let fts = search::fts_query(&parsed.terms);
+            self.range = parsed.range;
+            self.fts_hits = if fts.is_some() || parsed.range.is_some() {
+                store.search_snapshots(fts.as_deref(), parsed.range, MAX_ITEMS).unwrap_or_else(|e| {
+                    log::warn!("Stapel-Suche: {e:#}");
+                    Vec::new()
+                })
+            } else {
+                Vec::new()
+            };
+            self.items = if self.fts_hits.is_empty() && parsed.range.is_none() {
+                // Teile von Adressen o. Ä.: wie bisher per Teilstring.
+                store.list_snapshots(&q, MAX_ITEMS).unwrap_or_default()
+            } else {
+                let ids: Vec<i64> = self.fts_hits.iter().map(|h| h.0).collect();
+                store.snapshots_by_ids(&ids).unwrap_or_default()
+            };
+            if self.semantic.is_some() && !parsed.terms.is_empty() {
+                self.embed_due = Some(Instant::now() + EMBED_DELAY);
+            }
+        }
         self.items.retain(|s| Some(s.id) != self.exclude);
         self.selected = 0;
+    }
+
+    /// KI-Teil: nach der Tipp-Pause die Anfrage einbetten, Ergebnis einmischen.
+    fn semantic_step(&mut self, ctx: &egui::Context, store: &Store, files: &SnapshotFiles) {
+        let Some(sem) = &self.semantic else { return };
+        if let Some(due) = self.embed_due {
+            let now = Instant::now();
+            if now < due {
+                ctx.request_repaint_after(due - now);
+                return;
+            }
+            self.embed_due = None;
+            let (tx, rx) = mpsc::channel();
+            let (embed, q, ctx2) = (Arc::clone(&sem.embed), self.query.trim().to_owned(), ctx.clone());
+            let spawned = std::thread::Builder::new().name("yul-stack-search".into()).spawn(move || {
+                let r = embed(q.clone());
+                let _ = tx.send((q, r));
+                ctx2.request_repaint();
+            });
+            if spawned.is_ok() {
+                self.query_rx = Some(rx);
+            }
+            return;
+        }
+        let Some(rx) = &self.query_rx else { return };
+        let Ok((q, result)) = rx.try_recv() else { return };
+        self.query_rx = None;
+        if q != self.query.trim() {
+            return; // inzwischen weitergetippt
+        }
+        let v = match result {
+            Ok(v) => v,
+            Err(e) => {
+                log::warn!("Stapel-Suche (KI): {e:#}");
+                return;
+            }
+        };
+        let allowed: Option<HashSet<i64>> = self.range.map(|r| {
+            store.search_snapshots(None, Some(r), usize::MAX >> 1).unwrap_or_default().into_iter().map(|h| h.0).collect()
+        });
+        let sem_hits: Vec<(i64, f32)> = sem
+            .vectors
+            .iter()
+            .filter(|(id, _)| allowed.as_ref().is_none_or(|a| a.contains(id)))
+            .map(|(id, vec)| (*id, search::cosine(&v, vec)))
+            .collect();
+        let best = sem_hits.iter().map(|h| h.1).fold(f32::MIN, f32::max);
+        let ids = search::hybrid(&self.fts_hits, &sem_hits);
+        log::info!(
+            "Stapel-Suche „{q}“: {} Volltext, {} Vektoren, beste Ähnlichkeit {best:.2} → {} Treffer",
+            self.fts_hits.len(),
+            sem_hits.len(),
+            ids.len()
+        );
+        let mut items = store.snapshots_by_ids(&ids).unwrap_or_default();
+        items.retain(|s| Some(s.id) != self.exclude);
+        items.truncate(MAX_ITEMS);
+        if !items.is_empty() {
+            self.items = items;
+            self.selected = 0;
+            self.ai_used = true;
+            self.load_thumbs(ctx, files);
+        }
     }
 
     /// Fehlende Vorschaubilder im Hintergrund dekodieren.
@@ -128,15 +260,22 @@ impl Stack {
         let ctx = ui.ctx().clone();
         self.load_thumbs(&ctx, files);
         self.receive_thumbs(&ctx);
+        self.semantic_step(&ctx, store, files);
 
         ui.horizontal(|ui| {
             ui.heading("Stapel");
-            ui.label(RichText::new(format!("{} geparkte Seiten · Strg+K · Esc", self.items.len())).weak());
+            let what = if self.query.trim().is_empty() { "geparkte Seiten" } else { "Treffer" };
+            ui.label(RichText::new(format!("{} {what} · Strg+K · Esc", self.items.len())).weak());
+            if self.embed_due.is_some() || self.query_rx.is_some() {
+                ui.spinner();
+            } else if self.ai_used {
+                ui.label(RichText::new("mit KI-Suche").small().color(Color32::from_rgb(80, 190, 120)));
+            }
         });
         ui.add_space(8.0);
         let edit = egui::TextEdit::singleline(&mut self.query)
             .id(self.focus_id)
-            .hint_text("Tippen filtert nach Titel oder Adresse")
+            .hint_text("Suchen: Titel, Adresse, Inhalt – z. B. „Coworking-Preise von Dienstag“")
             .desired_width(420.0)
             .margin(egui::vec2(10.0, 6.0));
         let resp = ui.add(edit);

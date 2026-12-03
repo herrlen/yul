@@ -11,6 +11,7 @@ pub mod omnibox;
 pub mod predict;
 pub mod profile;
 pub mod router;
+pub mod search;
 pub mod settings;
 pub mod snapshot;
 pub mod store;

@@ -48,9 +48,11 @@ pub struct AiPanel {
 }
 
 /// Wohin die Anfrage geht.
-struct Endpoint {
+#[derive(Clone)]
+pub struct Endpoint {
     base: String,
-    model: String,
+    /// Leer = erstes Modell, das der Endpunkt anbietet.
+    pub(super) model: String,
     key: Option<String>,
 }
 
@@ -139,14 +141,7 @@ impl Yul {
             AiKind::Summarize => ai::summarize_messages(&panel.title, &panel.url, text),
             AiKind::Question(q) => ai::question_messages(&panel.title, &panel.url, text, q),
         };
-        let s = &self.settings;
-        let ep = match s.ai_mode {
-            AiMode::Local => Endpoint { base: s.ai_local_url.clone(), model: s.ai_local_model.clone(), key: None },
-            AiMode::Web => {
-                Endpoint { base: s.ai_web_url.clone(), model: s.ai_web_model.clone(), key: crate::keychain::ai_key() }
-            }
-            AiMode::Off => return,
-        };
+        let Some(ep) = endpoint_for(&self.settings, false) else { return };
         let (tx, rx) = channel();
         let repaint = self.egui_ctx.clone();
         let spawned = std::thread::Builder::new().name("yul-ai".into()).spawn(move || {
@@ -273,8 +268,10 @@ impl Yul {
             ai::MAX_PAGE_CHARS
         ));
         ui.label(
-            "Gesendet wird nur, wenn du eine KI-Funktion auslöst (Strg+J oder ? in der Omnibox), \
-             nie im Hintergrund. Gesperrte Domains (Banking, Gesundheit, Webmail …) sind ausgenommen.",
+            "Zusammenfassen und Fragen senden nur, wenn du sie auslöst (Strg+J oder ? in der Omnibox). \
+             Für die Stapel-Suche in natürlicher Sprache gehen außerdem im Hintergrund die Texte \
+             geparkter Seiten (Titel, Adresse, Textanfang) und deine Suchanfragen an den Endpunkt. \
+             Gesperrte Domains (Banking, Gesundheit, Webmail …) sind immer ausgenommen.",
         );
         ui.add_space(12.0);
         ui.horizontal(|ui| {
@@ -293,33 +290,88 @@ impl Yul {
     }
 }
 
-/// Anfrage an `/chat/completions` (blockierend, im KI-Thread).
-fn request(ep: &Endpoint, messages: &[Message]) -> Result<String> {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(TIMEOUT))
+/// Endpunkt für die aktuelle Stellung des Schalters (`None` = KI aus oder unvollständig).
+/// `background`: für Anfragen, die der Nutzer nicht direkt auslöst (Embeddings) – im
+/// Web-Modus erst nach dem bestätigten Hinweis.
+pub(super) fn endpoint_for(s: &yul_core::Settings, background: bool) -> Option<Endpoint> {
+    match s.ai_mode {
+        AiMode::Off => None,
+        AiMode::Local if !ai::is_local_endpoint(&s.ai_local_url) => None,
+        AiMode::Local => Some(Endpoint { base: s.ai_local_url.clone(), model: s.ai_local_model.clone(), key: None }),
+        AiMode::Web if s.ai_web_url.trim().is_empty() || (background && !s.ai_web_confirmed) => None,
+        AiMode::Web => {
+            Some(Endpoint { base: s.ai_web_url.clone(), model: s.ai_web_model.clone(), key: crate::keychain::ai_key() })
+        }
+    }
+}
+
+/// Modell für Embeddings: eigenes Embedding-Modell, sonst das Chat-Modell.
+pub(super) fn embed_endpoint(s: &yul_core::Settings, background: bool) -> Option<Endpoint> {
+    let mut ep = endpoint_for(s, background)?;
+    if !s.ai_embed_model.trim().is_empty() {
+        ep.model = s.ai_embed_model.trim().to_owned();
+    }
+    Some(ep)
+}
+
+fn agent(timeout: Duration) -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_global(Some(timeout))
         .http_status_as_error(false)
         .user_agent(concat!("Yul/", env!("CARGO_PKG_VERSION")))
         .build()
-        .into();
-    let auth = ep.key.as_ref().map(|k| format!("Bearer {k}"));
-    let model = if ep.model.trim().is_empty() {
-        let mut req = agent.get(&ai::endpoint(&ep.base, "models"));
-        if let Some(a) = &auth {
-            req = req.header("Authorization", a);
-        }
-        let mut resp = req.call().with_context(|| connect_hint(&ep.base))?;
-        let body = resp.body_mut().with_config().limit(1 << 20).read_to_string()?;
-        ai::parse_models(&body)
-            .into_iter()
-            .next()
-            .context("Der Endpunkt bietet kein Modell an – Modell in den Einstellungen eintragen.")?
-    } else {
-        ep.model.trim().to_owned()
-    };
+        .into()
+}
+
+fn auth(ep: &Endpoint) -> Option<String> {
+    ep.key.as_ref().map(|k| format!("Bearer {k}"))
+}
+
+/// Eingestelltes Modell oder das erste, das `/models` meldet.
+fn resolve_model(agent: &ureq::Agent, ep: &Endpoint) -> Result<String> {
+    if !ep.model.trim().is_empty() {
+        return Ok(ep.model.trim().to_owned());
+    }
+    let mut req = agent.get(&ai::endpoint(&ep.base, "models"));
+    if let Some(a) = auth(ep) {
+        req = req.header("Authorization", &a);
+    }
+    let mut resp = req.call().with_context(|| connect_hint(&ep.base))?;
+    let body = resp.body_mut().with_config().limit(1 << 20).read_to_string()?;
+    ai::parse_models(&body)
+        .into_iter()
+        .next()
+        .context("Der Endpunkt bietet kein Modell an – Modell in den Einstellungen eintragen.")
+}
+
+/// Embeddings für `inputs` (blockierend). Gibt das benutzte Modell mit zurück – Vektoren
+/// verschiedener Modelle passen nicht zusammen.
+pub(super) fn embed(ep: &Endpoint, inputs: &[String]) -> Result<(String, Vec<Vec<f32>>)> {
+    let agent = agent(Duration::from_secs(120));
+    let model = resolve_model(&agent, ep)?;
+    let body = serde_json::to_string(&ai::EmbedRequest { model: &model, input: inputs })?;
+    let mut req = agent.post(&ai::endpoint(&ep.base, "embeddings")).header("Content-Type", "application/json");
+    if let Some(a) = auth(ep) {
+        req = req.header("Authorization", &a);
+    }
+    let mut resp = req.send(body).with_context(|| connect_hint(&ep.base))?;
+    let status = resp.status();
+    let text = resp.body_mut().with_config().limit(64 << 20).read_to_string()?;
+    let vecs = ai::parse_embeddings(&text).map_err(|e| anyhow::anyhow!("Embeddings ({model}, HTTP {status}): {e:#}"))?;
+    if vecs.len() != inputs.len() {
+        bail!("Embeddings: {} statt {} Vektoren", vecs.len(), inputs.len());
+    }
+    Ok((model, vecs))
+}
+
+/// Anfrage an `/chat/completions` (blockierend, im KI-Thread).
+fn request(ep: &Endpoint, messages: &[Message]) -> Result<String> {
+    let agent = agent(TIMEOUT);
+    let model = resolve_model(&agent, ep)?;
     let body = serde_json::to_string(&ai::ChatRequest { model: &model, messages, temperature: 0.2, stream: false })?;
     let mut req = agent.post(&ai::endpoint(&ep.base, "chat/completions")).header("Content-Type", "application/json");
-    if let Some(a) = &auth {
-        req = req.header("Authorization", a);
+    if let Some(a) = auth(ep) {
+        req = req.header("Authorization", &a);
     }
     let mut resp = req.send(body).with_context(|| connect_hint(&ep.base))?;
     let status = resp.status();

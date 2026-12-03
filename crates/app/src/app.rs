@@ -24,6 +24,7 @@ use crate::engine::{Capture, EngineEvent, Parent, Pool, Shared, ViewId, WebEngin
 
 // Vorlade-Pool (Phase 5).
 mod ai;
+mod index;
 mod power;
 mod prerender;
 use ai::{AiKind, AiPanel};
@@ -240,6 +241,8 @@ pub struct Yul {
     /// Eingabefeld für den API-Key (Web-Modus); wird beim Speichern in die Keychain geschrieben.
     ai_key_input: String,
     ai_key_saved: bool,
+    /// Suchindex des Stapels (Embeddings im Hintergrund).
+    indexer: index::Indexer,
 
     // Messwerte für das Debug-Panel.
     t0: Instant,
@@ -339,6 +342,7 @@ impl Yul {
             restart_on_exit: false,
             ai_key_input: String::new(),
             ai_key_saved: crate::keychain::ai_key().is_some(),
+            indexer: index::Indexer::default(),
             omnibox: current_url.clone(),
             current_url,
             store,
@@ -832,6 +836,7 @@ impl Yul {
         {
             let (title, kind) = (p.title.clone(), p.engine.kind);
             self.save_capture(id, &cap, &title, kind);
+            self.indexer.wake();
         }
 
         if view == self.active {
@@ -864,6 +869,10 @@ impl Yul {
         }
         if let Err(e) = self.store.save_snapshot(&snap) {
             log::warn!("Snapshot speichern: {e:#}");
+        }
+        // Ohne Seitenzustand (Skript lief nicht) bleibt der alte Text im Suchindex.
+        if cap.state.is_some() {
+            self.index_capture(id, cap, &snap.title);
         }
         if let (Some(files), Some(full)) = (&self.snap_files, &cap.full)
             && let Err(e) = files.write(id, full, cap.thumb.as_deref())
@@ -1202,7 +1211,9 @@ impl Yul {
     }
 
     fn show_stack(&mut self) {
-        self.overlay = Overlay::Stack(Box::new(Stack::new(&self.store, self.current)));
+        let semantic = self.semantic();
+        self.overlay =
+            Overlay::Stack(Box::new(Stack::new(&self.store, self.current, semantic, index::local_offset_min())));
         self.focus_shell();
     }
 
@@ -1789,6 +1800,15 @@ impl Yul {
                     );
                     ui.end_row();
 
+                    ui.label("Embedding-Modell");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut draft.ai_embed_model)
+                            .desired_width(420.0)
+                            .hint_text("leer = Chat-Modell, z. B. nomic-embed-text"),
+                    )
+                    .on_hover_text("Für die Stapel-Suche in natürlicher Sprache. Ohne KI sucht der Stapel im Volltext.");
+                    ui.end_row();
+
                     ui.label("Web: API-Key");
                     ui.horizontal(|ui| {
                         ui.add(
@@ -2108,6 +2128,7 @@ impl Yul {
             );
             let saver = self.power.current().reason().map_or("aus".to_owned(), |r| format!("an ({r})"));
             row(ui, "Sparmodus (kein Vorladen)", &saver, "–");
+            row(ui, "Stapel-Suche (Embeddings)", &self.indexer.status, "–");
             let checked = self.updater.checked().map_or(String::new(), |t| {
                 format!(", geprüft vor {} min", t.elapsed().as_secs() / 60)
             });
@@ -2286,6 +2307,7 @@ impl eframe::App for Yul {
         }
         self.snapshot_housekeeping();
         self.poll_ai();
+        self.run_indexer();
         self.update_pool();
         // Neue Vorladungen sofort melden – der nächste Frame kann Sekunden entfernt sein.
         if let Some(h) = &self.servo {

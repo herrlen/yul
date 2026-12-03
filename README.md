@@ -25,7 +25,7 @@ Yul hieß bis Dezember 2026 **Lenny**. Beim ersten Start übernimmt Yul ein alte
 - **Parken:** Wer über die Omnibox, ein Popup oder den Stapel woanders hingeht, parkt die aktuelle Seite. Ein Eintrag im Stapel entspricht einem „Tab“; Link-Klicks innerhalb einer Seite bleiben im selben Eintrag. Es gibt kein „Tab schließen“.
 - **Ein Snapshot speichert:** URL, Titel, Favicon-Adresse, Scroll-Position, Formularfelder und Engine (B) in SQLite, dazu den Viewport als WebP und ein Vorschaubild (`%LOCALAPPDATA%\Yul\data\snapshots`). Die Bilder liefert WebView2 direkt als WebP (DevTools `Page.captureScreenshot`).
 - **Formularfelder:** Gesichert werden nur Felder, die der Nutzer selbst bearbeitet hat. Passwort-, Kreditkarten- und Einmalcode-Felder werden nie gesichert. Was die Seite selbst per Skript setzt (z. B. Einstellungs-Schalter), wird weder gesichert noch überschrieben.
-- **Stapel (`Strg+K` oder Knopf „Stapel“):** Raster aller geparkten Seiten mit Vorschaubild, Titel, Domain und Alter. Tippen filtert nach Titel/Adresse, Pfeiltasten + Enter öffnen. Der Stapel öffnet sofort; die Seite bleibt nur noch ca. 150 ms sichtbar, bis ihr Screenshot fertig ist.
+- **Stapel (`Strg+K` oder Knopf „Stapel“):** Raster aller geparkten Seiten mit Vorschaubild, Titel, Domain und Alter. Tippen sucht in Titel, Adresse und Seitentext (siehe Phase 6, Stapel-Suche), Pfeiltasten + Enter öffnen. Der Stapel öffnet sofort; die Seite bleibt nur noch ca. 150 ms sichtbar, bis ihr Screenshot fertig ist.
 - **Wiederherstellen:**
   1. Der Screenshot erscheint sofort.
   2. Die Seite lädt verdeckt neu, Scroll-Position und Formulare werden zurückgeschrieben.
@@ -98,7 +98,13 @@ Code: `crates/core/src/ai.rs` (Sperrliste, Lokal-Prüfung, Prompts, Antworten au
 - **Gesperrte Domains** (Einstellungen, eine pro Zeile, gilt für Subdomains): vorbelegt mit Banking, Gesundheit, Webmail. Dort keine KI, auch nicht lokal; ebenso nie auf Nicht-http(s)-Seiten.
 - **Zusammenfassen** (`Strg+J`): Seitentext → 5 Stichpunkte im Overlay. **Frage** (`?` am Anfang der Omnibox): knappe Antwort nur aus dem Seitentext. Der Text kommt aus dem Seitenzustand (`tx` in `snapshot.js`, `innerText`, max. 40 000 Zeichen) – in Engine A und B gleich. Denk-Abschnitte (`<think>`) werden entfernt; Anweisungen im Seitentext gelten laut Prompt als Inhalt.
 - Getestet mit einem Fake-Endpunkt auf 127.0.0.1:11434 (Servo-Seite): Zusammenfassung und Frage in ca. 1 s, Seitentext und Frage kommen im Request an.
-- Noch offen: Stapel-Suche in natürlicher Sprache (Schritt 3), Angebot, ein lokales Modell herunterzuladen (Schritt 4).
+- **Stapel-Suche** (`crates/core/src/search.rs`, `crates/app/src/app/index.rs`, `crates/app/src/stack.rs`):
+  - Beim Parken kommt der Seitentext (max. 20 000 Zeichen) in einen SQLite-FTS5-Index über Titel, Adresse und Text (Schema 6, Tabelle `snapshot_fts`; ohne Umlaut-/Akzent-Unterschiede). Gesperrte Domains: kein Text im Index.
+  - **Immer (auch bei KI aus):** Füllwörter fallen weg, Wörter werden grob auf den Stamm gekürzt („Preisen“ → `preis*`), Treffer mit mehr Wörtern stehen oben (bm25, Titel zählt fünffach). Zeitangaben filtern nach dem letzten Ansehen: „heute“, „gestern“, „vorgestern“, Wochentage („von Dienstag“ = letzter Dienstag), „letzte Woche“. Findet der Volltext nichts, greift die alte Teilstring-Suche (z. B. für Adressteile).
+  - **Mit KI:** Ein Hintergrund-Thread berechnet Embeddings (`/embeddings`, Modell „Embedding-Modell“ oder das Chat-Modell) in Paketen zu 16, nur für Text, der sich geändert hat (Tabelle `snapshot_vec`, je Modell). Im Web-Modus erst nach dem bestätigten Hinweis, der das ausdrücklich nennt. 350 ms nach der letzten Eingabe wird die Anfrage eingebettet und mit dem Volltext gemischt (45 % Volltext, 55 % Ähnlichkeit; Embedding-Treffer zählen nur nahe am besten, weil echte Modelle auch Unpassendem 0,3–0,4 geben). Anzeige „mit KI-Suche“.
+  - Debug-Panel: „Stapel-Suche (Embeddings)“ – wie viele Seiten Text und Embedding haben, oder der letzte Fehler (dann 10 min Pause).
+  - Getestet mit dem Fake-Endpunkt: „was kostet coworking in hamburg“ findet die Coworking-Seite per Volltext; „coworkingspaces“ (kein Volltext-Treffer) findet sie über Embeddings, die Rezeptseite nicht.
+- Noch offen: Angebot, ein lokales Modell herunterzuladen und zu starten (Schritt 4).
 
 ### Auto-Update
 SPEC: „Servo muss Yul selbst aktuell halten (Auto-Update ab Phase 4 Pflicht)“. Code: `crates/update` (Logik + Werkzeug `yul-release`), `crates/app/src/updater.rs`.
@@ -195,8 +201,7 @@ servo-host/            yul-servo.exe: Servo-Einbettung (winit-Kindfenster, stdin
   - Der JS-Zustand einer Seite lässt sich nicht einfrieren (wie in der Spec), und der Vor/Zurück-Verlauf eines Eintrags geht beim Parken verloren.
   - Der Snapshot der sichtbaren Seite wird beim Verlassen, beim Öffnen der Omnibox/des Stapels und alle 30 s aufgefrischt. Beim Beenden kann er bis zu 30 s alt sein.
   - Live wegen `beforeunload` nur, wenn der Nutzer auch etwas eingegeben hat. Viele Seiten hängen `beforeunload` nur für Statistik an und würden sonst die 3 Live-Plätze belegen.
-  - Das Favicon wird als Adresse gespeichert, aber noch nicht angezeigt. Die Stapel-Suche filtert Titel und Adresse; Volltext/natürliche Sprache kommt in Phase 6.
-- Overlays (Einstellungen, Debug) blenden die WebView aus, weil das native Kindfenster immer über egui liegt.
+  - Das Favicon wird als Adresse gespeichert, aber noch nicht angezeigt.- Overlays (Einstellungen, Debug) blenden die WebView aus, weil das native Kindfenster immer über egui liegt.
 - Seiten-Compiler:
   - Eingesparte KB sind **geschätzt** (blockierte Ressourcen werden nie geladen).
   - Das Budget zählt `Content-Length` (komprimierte Größe). Skripte, die parallel angefragt werden, bevor das Budget erreicht ist, laufen noch durch.

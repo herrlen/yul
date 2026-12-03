@@ -58,6 +58,8 @@ pub struct Settings {
     /// Endpunkt für „Web“ (Cloud-API oder eigener Server). Der API-Key liegt in der Keychain.
     pub ai_web_url: String,
     pub ai_web_model: String,
+    /// Modell für Embeddings (Stapel-Suche); leer = das Chat-Modell.
+    pub ai_embed_model: String,
     /// Domains, auf denen die KI nie aktiv ist (eine pro Zeile).
     pub ai_blocked: String,
     /// Hinweis zum Web-Modus (welche Daten gesendet werden) wurde bestätigt.
@@ -79,6 +81,7 @@ impl Default for Settings {
             ai_local_model: String::new(),
             ai_web_url: String::new(),
             ai_web_model: String::new(),
+            ai_embed_model: String::new(),
             ai_blocked: crate::ai::DEFAULT_BLOCKED.to_owned(),
             ai_web_confirmed: false,
         }
@@ -97,6 +100,7 @@ const K_AI_LOCAL_URL: &str = "ai_local_url";
 const K_AI_LOCAL_MODEL: &str = "ai_local_model";
 const K_AI_WEB_URL: &str = "ai_web_url";
 const K_AI_WEB_MODEL: &str = "ai_web_model";
+const K_AI_EMBED_MODEL: &str = "ai_embed_model";
 const K_AI_BLOCKED: &str = "ai_blocked";
 const K_AI_WEB_OK: &str = "ai_web_confirmed";
 
@@ -123,6 +127,7 @@ impl Settings {
             ai_local_model: get(K_AI_LOCAL_MODEL)?.unwrap_or(d.ai_local_model),
             ai_web_url: get(K_AI_WEB_URL)?.unwrap_or(d.ai_web_url),
             ai_web_model: get(K_AI_WEB_MODEL)?.unwrap_or(d.ai_web_model),
+            ai_embed_model: get(K_AI_EMBED_MODEL)?.unwrap_or(d.ai_embed_model),
             ai_blocked: get(K_AI_BLOCKED)?.unwrap_or(d.ai_blocked),
             ai_web_confirmed: get(K_AI_WEB_OK)?.is_some_and(|v| v == "1"),
         })
@@ -141,6 +146,7 @@ impl Settings {
         store.set_setting(K_AI_LOCAL_MODEL, &self.ai_local_model)?;
         store.set_setting(K_AI_WEB_URL, &self.ai_web_url)?;
         store.set_setting(K_AI_WEB_MODEL, &self.ai_web_model)?;
+        store.set_setting(K_AI_EMBED_MODEL, &self.ai_embed_model)?;
         store.set_setting(K_AI_BLOCKED, &self.ai_blocked)?;
         store.set_setting(K_AI_WEB_OK, if self.ai_web_confirmed { "1" } else { "0" })?;
         Ok(())

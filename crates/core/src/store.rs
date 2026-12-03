@@ -9,7 +9,9 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::snapshot::Snapshot;
 
 /// Aktuelle Schema-Version (PRAGMA user_version).
-const SCHEMA_VERSION: i32 = 5;
+const SCHEMA_VERSION: i32 = 6;
+/// So viel Seitentext kommt in den Suchindex (Zeichen).
+const MAX_INDEX_CHARS: usize = 20_000;
 
 pub struct Store {
     conn: Connection,
@@ -133,6 +135,23 @@ impl Store {
                      count      INTEGER NOT NULL,
                      last       INTEGER NOT NULL,
                      PRIMARY KEY (from_site, bucket, to_url)
+                 );",
+            )?;
+        }
+        if version < 6 {
+            // Stapel-Suche (Punkt 5): Volltext über Titel, Adresse, Seitentext (rowid = Snapshot-ID)
+            // und Embeddings je Modell. Bestehende Einträge erst mal ohne Text.
+            self.conn.execute_batch(
+                "CREATE VIRTUAL TABLE IF NOT EXISTS snapshot_fts USING fts5(
+                     title, url, text, tokenize = 'unicode61 remove_diacritics 2'
+                 );
+                 INSERT INTO snapshot_fts (rowid, title, url, text)
+                     SELECT id, title, url, '' FROM snapshots
+                     WHERE id NOT IN (SELECT rowid FROM snapshot_fts);
+                 CREATE TABLE IF NOT EXISTS snapshot_vec (
+                     id     INTEGER PRIMARY KEY,
+                     model  TEXT NOT NULL,
+                     vec    BLOB NOT NULL
                  );",
             )?;
         }
@@ -276,7 +295,9 @@ impl Store {
             "INSERT INTO snapshots (url, engine, created, parked) VALUES (?1, ?2, ?3, ?3)",
             params![url, engine.to_string(), now],
         )?;
-        Ok(self.conn.last_insert_rowid())
+        let id = self.conn.last_insert_rowid();
+        self.index_snapshot(id, "", url, Some(""))?;
+        Ok(id)
     }
 
     /// Speichert den kompletten Zustand und setzt den Parkzeitpunkt auf jetzt.
@@ -286,16 +307,114 @@ impl Store {
                  forms = ?7, engine = ?8, parked = ?9 WHERE id = ?1",
             params![s.id, s.url, s.title, s.favicon, s.scroll_x, s.scroll_y, s.forms, s.engine.to_string(), now_ms()],
         )?;
-        Ok(())
+        self.index_snapshot(s.id, &s.title, &s.url, None)
     }
 
     /// Die Seite eines Eintrags hat sich geändert (Link geklickt, Titel geladen).
     pub fn set_snapshot_page(&self, id: i64, url: &str, title: &str) -> Result<()> {
+        let old_url: Option<String> =
+            self.conn.query_row("SELECT url FROM snapshots WHERE id = ?1", [id], |r| r.get(0)).optional()?;
         self.conn.execute(
             "UPDATE snapshots SET url = ?2, title = ?3, parked = ?4 WHERE id = ?1",
             params![id, url, title, now_ms()],
         )?;
+        // Andere Seite im selben Eintrag: alter Text und Embedding gelten nicht mehr.
+        let text = if old_url.as_deref() == Some(url) { None } else { Some("") };
+        self.index_snapshot(id, title, url, text)
+    }
+
+    /// Suchindex eines Eintrags setzen. `text = None` lässt den Seitentext stehen.
+    /// Ändert sich der Text, wird das Embedding verworfen (wird neu berechnet).
+    pub fn index_snapshot(&self, id: i64, title: &str, url: &str, text: Option<&str>) -> Result<()> {
+        let old: Option<String> =
+            self.conn.query_row("SELECT text FROM snapshot_fts WHERE rowid = ?1", [id], |r| r.get(0)).optional()?;
+        let text = text.map(|t| crate::ai::clip(t, MAX_INDEX_CHARS));
+        let new_text = text.as_deref().or(old.as_deref()).unwrap_or("");
+        if old.as_deref() != Some(new_text) {
+            self.conn.execute("DELETE FROM snapshot_vec WHERE id = ?1", [id])?;
+        }
+        self.conn.execute("DELETE FROM snapshot_fts WHERE rowid = ?1", [id])?;
+        self.conn.execute(
+            "INSERT INTO snapshot_fts (rowid, title, url, text) VALUES (?1, ?2, ?3, ?4)",
+            params![id, title, url, new_text],
+        )?;
         Ok(())
+    }
+
+    /// Volltextsuche im Stapel: (ID, bm25 – kleiner ist besser). `range` filtert nach dem
+    /// letzten Ansehen.
+    pub fn search_snapshots(
+        &self,
+        fts: Option<&str>,
+        range: Option<crate::search::TimeRange>,
+        limit: usize,
+    ) -> Result<Vec<(i64, f64)>> {
+        let (start, end) = range.map_or((i64::MIN, i64::MAX), |r| (r.start_ms, r.end_ms));
+        let rows = match fts {
+            Some(q) => {
+                let mut stmt = self.conn.prepare_cached(
+                    "SELECT s.id, bm25(snapshot_fts, 5.0, 2.0, 1.0) AS rank
+                     FROM snapshot_fts JOIN snapshots s ON s.id = snapshot_fts.rowid
+                     WHERE snapshot_fts MATCH ?1 AND s.parked >= ?2 AND s.parked < ?3
+                     ORDER BY rank LIMIT ?4",
+                )?;
+                let rows = stmt.query_map(params![q, start, end, limit as i64], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()?
+            }
+            None => {
+                let mut stmt = self.conn.prepare_cached(
+                    "SELECT id, 0.0 FROM snapshots WHERE parked >= ?1 AND parked < ?2 ORDER BY parked DESC LIMIT ?3",
+                )?;
+                let rows = stmt.query_map(params![start, end, limit as i64], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()?
+            }
+        };
+        Ok(rows)
+    }
+
+    /// Einträge in genau dieser Reihenfolge (fehlende fallen weg).
+    pub fn snapshots_by_ids(&self, ids: &[i64]) -> Result<Vec<Snapshot>> {
+        let mut out = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(s) = self.snapshot(*id)? {
+                out.push(s);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Einträge mit Seitentext, aber ohne Embedding für `model` (Titel, Adresse, Text).
+    pub fn unembedded(&self, model: &str, limit: usize) -> Result<Vec<(i64, String, String, String)>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT f.rowid, f.title, f.url, f.text FROM snapshot_fts f
+             WHERE f.text != '' AND NOT EXISTS (SELECT 1 FROM snapshot_vec v WHERE v.id = f.rowid AND v.model = ?1)
+             LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![model, limit as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn set_embedding(&self, id: i64, model: &str, vec: &[f32]) -> Result<()> {
+        // Nur, wenn es den Eintrag (noch) gibt.
+        self.conn.execute(
+            "INSERT INTO snapshot_vec (id, model, vec) SELECT ?1, ?2, ?3 WHERE EXISTS (SELECT 1 FROM snapshots WHERE id = ?1)
+             ON CONFLICT(id) DO UPDATE SET model = excluded.model, vec = excluded.vec",
+            params![id, model, crate::search::to_blob(vec)],
+        )?;
+        Ok(())
+    }
+
+    pub fn embeddings(&self, model: &str) -> Result<Vec<(i64, Vec<f32>)>> {
+        let mut stmt = self.conn.prepare_cached("SELECT id, vec FROM snapshot_vec WHERE model = ?1")?;
+        let rows = stmt.query_map([model], |r| Ok((r.get(0)?, crate::search::from_blob(&r.get::<_, Vec<u8>>(1)?))))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Wie viele Einträge haben Text bzw. ein Embedding für `model` (Debug-Panel).
+    pub fn index_counts(&self, model: &str) -> Result<(i64, i64)> {
+        let text: i64 = self.conn.query_row("SELECT count(*) FROM snapshot_fts WHERE text != ''", [], |r| r.get(0))?;
+        let vec: i64 = self.conn.query_row("SELECT count(*) FROM snapshot_vec WHERE model = ?1", [model], |r| r.get(0))?;
+        Ok((text, vec))
     }
 
     pub fn set_snapshot_parked_ms(&self, id: i64, ms: i64) -> Result<()> {
@@ -338,6 +457,8 @@ impl Store {
 
     pub fn delete_snapshot(&self, id: i64) -> Result<()> {
         self.conn.execute("DELETE FROM snapshots WHERE id = ?1", [id])?;
+        self.conn.execute("DELETE FROM snapshot_fts WHERE rowid = ?1", [id])?;
+        self.conn.execute("DELETE FROM snapshot_vec WHERE id = ?1", [id])?;
         Ok(())
     }
 
@@ -619,6 +740,44 @@ mod tests {
         assert_eq!(s.expired_snapshots(Duration::from_secs(60))?, vec![b]);
         s.delete_snapshot(a)?;
         assert_eq!(s.snapshot_ids()?, vec![b]);
+        Ok(())
+    }
+
+    #[test]
+    fn snapshot_search_and_embeddings() -> Result<()> {
+        use crate::search::{TimeRange, fts_query, parse};
+        let s = Store::open_in_memory()?;
+        let a = s.create_snapshot("https://cowork.test/", 'B')?;
+        s.set_snapshot_page(a, "https://cowork.test/", "Spaces in Hamburg")?;
+        s.index_snapshot(a, "Spaces in Hamburg", "https://cowork.test/", Some("Der Tagespass kostet 25 Euro. Preise für Fixplätze …"))?;
+        let b = s.create_snapshot("https://rezept.test/", 'B')?;
+        s.index_snapshot(b, "Käsespätzle", "https://rezept.test/", Some("Zutaten: Mehl, Eier, Käse"))?;
+
+        let q = parse("die Seite mit den Hamburger Coworking-Preisen", 0, 60);
+        let hits = s.search_snapshots(fts_query(&q.terms).as_deref(), None, 10)?;
+        assert_eq!(hits.first().map(|h| h.0), Some(a), "Stamm „preis“ und „hamburg“ treffen");
+        // Umlaute/Diakritika egal.
+        let hits = s.search_snapshots(fts_query(&["kasespatzle".into()]).as_deref(), None, 10)?;
+        assert_eq!(hits.iter().map(|h| h.0).collect::<Vec<_>>(), vec![b]);
+        // Zeitfilter.
+        s.set_snapshot_parked_ms(b, 1_000)?;
+        let old = TimeRange { start_ms: 0, end_ms: 2_000 };
+        assert_eq!(s.search_snapshots(None, Some(old), 10)?.iter().map(|h| h.0).collect::<Vec<_>>(), vec![b]);
+
+        // Embeddings: fehlend → gesetzt → bei neuem Text verworfen.
+        assert_eq!(s.unembedded("m", 10)?.len(), 2);
+        s.set_embedding(a, "m", &[1.0, 0.0])?;
+        assert_eq!(s.unembedded("m", 10)?.len(), 1);
+        assert_eq!(s.embeddings("m")?, vec![(a, vec![1.0, 0.0])]);
+        assert_eq!(s.index_counts("m")?, (2, 1));
+        s.index_snapshot(a, "Spaces in Hamburg", "https://cowork.test/", None)?;
+        assert_eq!(s.embeddings("m")?.len(), 1, "Text gleich → Embedding bleibt");
+        s.set_snapshot_page(a, "https://cowork.test/neu", "Neu")?;
+        assert!(s.embeddings("m")?.is_empty(), "andere Seite → Embedding weg");
+        s.delete_snapshot(b)?;
+        assert!(s.search_snapshots(fts_query(&["zutaten".into()]).as_deref(), None, 10)?.is_empty());
+        s.set_embedding(b, "m", &[1.0])?;
+        assert!(s.embeddings("m")?.is_empty(), "gelöschter Eintrag bekommt kein Embedding");
         Ok(())
     }
 }

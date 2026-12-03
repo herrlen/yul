@@ -168,6 +168,43 @@ pub struct ChatRequest<'a> {
     pub stream: bool,
 }
 
+#[derive(Serialize)]
+pub struct EmbedRequest<'a> {
+    pub model: &'a str,
+    pub input: &'a [String],
+}
+
+/// Vektoren aus einer `/embeddings`-Antwort, in der Reihenfolge der Eingaben.
+pub fn parse_embeddings(json: &str) -> anyhow::Result<Vec<Vec<f32>>> {
+    let v: serde_json::Value = serde_json::from_str(json)?;
+    if let Some(e) = v.get("error") {
+        let msg = e.get("message").and_then(|m| m.as_str()).map_or_else(|| e.to_string(), str::to_owned);
+        anyhow::bail!("Endpunkt meldet: {msg}");
+    }
+    let data = v.get("data").and_then(|d| d.as_array()).ok_or_else(|| anyhow::anyhow!("Antwort ohne Daten"))?;
+    let mut items: Vec<(u64, Vec<f32>)> = data
+        .iter()
+        .enumerate()
+        .map(|(i, d)| {
+            let idx = d.get("index").and_then(serde_json::Value::as_u64).unwrap_or(i as u64);
+            let vec = d
+                .get("embedding")
+                .and_then(|e| e.as_array())
+                .map(|a| a.iter().filter_map(serde_json::Value::as_f64).map(|f| f as f32).collect())
+                .unwrap_or_default();
+            (idx, vec)
+        })
+        .collect();
+    items.sort_by_key(|(i, _)| *i);
+    anyhow::ensure!(items.iter().all(|(_, v)| !v.is_empty()), "leerer Vektor");
+    Ok(items.into_iter().map(|(_, v)| v).collect())
+}
+
+/// Text, der für eine Seite eingebettet wird (Titel + Anfang des Seitentexts).
+pub fn embed_text(title: &str, url: &str, text: &str) -> String {
+    format!("{title}\n{url}\n{}", clip(text, 2_000))
+}
+
 /// Antworttext aus einer `/chat/completions`-Antwort; Denk-Abschnitte (`<think>…</think>`)
 /// mancher Modelle werden entfernt.
 pub fn parse_chat(json: &str) -> anyhow::Result<String> {
@@ -279,6 +316,15 @@ mod tests {
         assert!(parse_chat(r#"{"error":{"message":"model not found"}}"#).unwrap_err().to_string().contains("model not found"));
         assert!(parse_chat("{}").is_err());
         assert_eq!(parse_models(r#"{"data":[{"id":"qwen3:4b"},{"id":"x"}]}"#), ["qwen3:4b", "x"]);
+    }
+
+    #[test]
+    fn embedding_parsing() {
+        let j = r#"{"data":[{"index":1,"embedding":[0.5,1]},{"index":0,"embedding":[-1,0.25]}]}"#;
+        assert_eq!(parse_embeddings(j).unwrap(), vec![vec![-1.0, 0.25], vec![0.5, 1.0]]);
+        assert!(parse_embeddings(r#"{"error":{"message":"kein Embedding-Modell"}}"#).is_err());
+        assert!(parse_embeddings(r#"{"data":[{"embedding":[]}]}"#).is_err());
+        assert!(embed_text("T", "u", &"x".repeat(5000)).chars().count() < 2100);
     }
 
     #[test]

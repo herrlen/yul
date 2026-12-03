@@ -125,14 +125,14 @@ SPEC: „Servo muss Yul selbst aktuell halten (Auto-Update ab Phase 4 Pflicht)�
 Es ist kein lokales Rust nötig. Gebaut wird im Docker-Container (Linux) mit Cross-Compile nach `x86_64-pc-windows-gnu`.
 
 ```powershell
-.\build.ps1           # Tests + Release  ->  D:\yul\dist\yul.exe (+ WebView2Loader.dll)
-.\build.ps1 debug     # Debug-Build mit Konsole  ->  D:\yul\dist\yul-debug.exe
+.\build.ps1           # Tests + Release  ->  %LOCALAPPDATA%\Programs\Yul\yul.exe (+ WebView2Loader.dll)
+.\build.ps1 debug     # Debug-Build mit Konsole  ->  %LOCALAPPDATA%\Programs\Yul\yul-debug.exe
 .\build.ps1 test      # nur Tests von yul-core
 .\build.ps1 check     # clippy (-D warnings) für das Windows-Ziel
 .\build.ps1 tools     # yul-release.exe (Release-Werkzeug)  ->  D:\yul\tools
 ```
 
-`WebView2Loader.dll` muss neben der exe liegen. Der Ausgabeordner liegt bewusst außerhalb von OneDrive (OneDrive hielt dort laufende exe-Dateien fest); `$env:YUL_DIST` setzt einen anderen. Debug-Logs: `$env:RUST_LOG="yul=debug"; D:\yul\dist\yul-debug.exe`. Jede Filter-Entscheidung einzeln: `RUST_LOG=yul_requests=debug`. Mit `$env:YUL_DATA_DIR="C:\irgendwo"` läuft Yul mit einem eigenen Profil, z. B. für Tests neben dem normalen.
+`WebView2Loader.dll` muss neben der exe liegen. Der Ausgabeordner liegt bewusst auf der internen SSD (von der externen USB-Platte startete Yul mehrere Sekunden langsamer) und außerhalb von OneDrive (OneDrive hielt dort laufende exe-Dateien fest); `$env:YUL_DIST` setzt einen anderen. Debug-Logs: `$env:RUST_LOG="yul=debug"; & "$env:LOCALAPPDATA\Programs\Yul\yul-debug.exe"`. Jede Filter-Entscheidung einzeln: `RUST_LOG=yul_requests=debug`. Mit `$env:YUL_DATA_DIR="C:\irgendwo"` läuft Yul mit einem eigenen Profil, z. B. für Tests neben dem normalen.
 
 Cargo-Registry und `target/` liegen in den Docker-Volumes `yul-cargo` und `yul-target`, nicht im OneDrive-Ordner.
 
@@ -141,7 +141,7 @@ Cargo-Registry und `target/` liegen in den Docker-Volumes `yul-cargo` und `yul-t
 Servo braucht MSVC und viel Platz, deshalb liegt alles dafür auf `D:\yul` (externe Platte): Servo-Quellcode (`D:\yul\servo`), Rust (`D:\yul\rustup`, `D:\yul\cargo`), Build-Ausgabe. Auf C: liegen nur Visual Studio Build Tools 2022 (C++, ATL, Windows-SDK), LLVM, CMake und Ninja.
 
 ```powershell
-.\servo-host\build.ps1   # baut yul-servo.exe im Servo-Workspace  ->  D:\yul\dist\servo\ (exe + DLLs, ca. 300 MB)
+.\servo-host\build.ps1   # baut yul-servo.exe im Servo-Workspace  ->  %LOCALAPPDATA%\Programs\Yul\servo\ (exe + DLLs, ca. 300 MB)
 ```
 
 Das Skript hängt `servo-host/` per Junction als `ports\yul-host` in den Servo-Workspace (und trägt es dort in `members` ein), damit die schon gebauten Servo-Teile wiederverwendet werden. Erster Servo-Build ca. 13 min, danach Sekunden. Die Umgebung für Servo-Builds setzt `D:\yul\servo-env.ps1` (nur für die jeweilige Sitzung). `$env:YUL_SERVO` kann auf eine andere `yul-servo.exe` zeigen.

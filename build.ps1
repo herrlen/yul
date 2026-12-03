@@ -1,15 +1,16 @@
 # Yul – Build über Docker (kein lokales Rust nötig).
-#   .\build.ps1            -> Tests + Release-Build, yul.exe landet in D:\yul\dist
+#   .\build.ps1            -> Tests + Release-Build, yul.exe landet in %LOCALAPPDATA%\Programs\Yul
 #   .\build.ps1 test       -> nur Tests (yul-core, Linux-Container)
 #   .\build.ps1 check      -> clippy für das Windows-Ziel
-#   .\build.ps1 debug      -> Debug-Build nach D:\yul\dist
+#   .\build.ps1 debug      -> Debug-Build nach %LOCALAPPDATA%\Programs\Yul
 #   .\build.ps1 tools      -> yul-release.exe (Release-Werkzeug) nach D:\yul\tools
-# Ausgabeordner: $env:YUL_DIST, sonst D:\yul\dist – bewusst außerhalb des
+# Ausgabeordner: $env:YUL_DIST, sonst %LOCALAPPDATA%\Programs\Yul – auf der internen SSD
+# (von der USB-Platte D: startete Yul mehrere Sekunden langsamer) und außerhalb des
 # OneDrive-Ordners (OneDrive sperrte dort laufende exe-Dateien).
 param([ValidateSet('release','test','check','debug','tools')][string]$Task = 'release')
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
-$dist = if ($env:YUL_DIST) { $env:YUL_DIST } else { 'D:\yul\dist' }
+$dist = if ($env:YUL_DIST) { $env:YUL_DIST } else { Join-Path $env:LOCALAPPDATA 'Programs\Yul' }
 New-Item -ItemType Directory -Force $dist | Out-Null
 
 docker image inspect yul-build *> $null

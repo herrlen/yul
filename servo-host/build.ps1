@@ -1,5 +1,5 @@
-# Baut yul-servo.exe (Engine A) im Servo-Checkout auf D: und kopiert sie nach D:\yul\dist\servo
-# (bzw. $env:YUL_DIST\servo), also neben yul.exe.
+# Baut yul-servo.exe (Engine A) im Servo-Checkout auf D: und kopiert sie nach
+# %LOCALAPPDATA%\Programs\Yul\servo (bzw. $env:YUL_DIST\servo), also neben yul.exe.
 #   .\servo-host\build.ps1          -> Release
 # Voraussetzungen: Servo unter D:\yul\servo (mach bootstrap gelaufen), D:\yul\servo-env.ps1.
 $ErrorActionPreference = 'Stop'
@@ -45,7 +45,7 @@ if ($LASTEXITCODE) {
 $ErrorActionPreference = 'Stop'
 
 # 3) exe + DLLs neben Yul legen.
-$dist = Join-Path $(if ($env:YUL_DIST) { $env:YUL_DIST } else { 'D:\yul\dist' }) 'servo'
+$dist = Join-Path $(if ($env:YUL_DIST) { $env:YUL_DIST } else { Join-Path $env:LOCALAPPDATA 'Programs\Yul' }) 'servo'
 New-Item -ItemType Directory -Force $dist | Out-Null
 Get-Process yul-servo -ErrorAction SilentlyContinue |
   Where-Object { $_.Path -like "$dist\*" } | Stop-Process -Force

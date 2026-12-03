@@ -266,6 +266,8 @@ fn read_events(out: impl BufRead, events: &Events, repaint: &egui::Context, jobs
         let _ = events.send((id, ev));
         repaint.request_repaint();
     };
+    // Spielen gerade Medien (laut Servos Media-Session, auch aus iframes)? Je Ansicht.
+    let mut media: HashMap<ViewId, bool> = HashMap::new();
     for line in out.lines() {
         let Ok(line) = line else { break };
         let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
@@ -290,9 +292,16 @@ fn read_events(out: impl BufRead, events: &Events, repaint: &egui::Context, jobs
                 let list = v["cookies"].as_array().into_iter().flatten().filter_map(cookie_from_json).collect();
                 send(id, EngineEvent::Cookies(list));
             }
+            "media" => {
+                media.insert(id, v["playing"].as_bool().unwrap_or(false));
+            }
+            "closed" => {
+                media.remove(&id);
+            }
             "eval" | "screenshot" => {
-                if let Some(cap) = capture_step(jobs, &v) {
-                    send(cap.0, EngineEvent::Captured(Box::new(cap.1)));
+                if let Some((view, mut cap)) = capture_step(jobs, &v) {
+                    cap.playing_audio = playing_audio(media.get(&view).copied().unwrap_or(false), &cap);
+                    send(view, EngineEvent::Captured(Box::new(cap)));
                 }
             }
             "error" => log::error!("Servo [{id}]: {}", text("msg")),
@@ -302,6 +311,12 @@ fn read_events(out: impl BufRead, events: &Events, repaint: &egui::Context, jobs
     alive.store(false, Ordering::Relaxed);
     log::warn!("Servo-Prozess beendet");
     send(HOST_VIEW, EngineEvent::Crashed("Servo-Prozess beendet".into()));
+}
+
+/// Servo meldet nur „spielt“, nicht ob mit Ton. Sieht das Seitenskript im Hauptdokument
+/// ausschließlich stumme Medien, stammt die Meldung sehr wahrscheinlich von denen.
+fn playing_audio(session_playing: bool, cap: &Capture) -> bool {
+    session_playing && !cap.state.as_ref().is_some_and(|s| s.muted_only)
 }
 
 /// Trägt eine Antwort in ihren Snapshot ein; gibt ihn zurück, wenn alles da ist.
@@ -374,6 +389,16 @@ mod tests {
             same_site: SameSite::Strict,
         };
         assert_eq!(cookie_from_json(&cookie_json(&c)), Some(c));
+    }
+
+    #[test]
+    fn muted_main_frame_media_is_not_audio() {
+        let state = |raw: &str| PageState::parse(&serde_json::to_string(raw).unwrap());
+        let mut cap = Capture { state: state(r#"{"mq":true}"#), ..Capture::default() };
+        assert!(!playing_audio(true, &cap), "nur stummes Video im Hauptdokument");
+        cap.state = state(r#"{"mq":false}"#);
+        assert!(playing_audio(true, &cap), "z. B. Ton aus einem iframe");
+        assert!(!playing_audio(false, &cap));
     }
 
     #[test]

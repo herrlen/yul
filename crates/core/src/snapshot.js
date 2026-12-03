@@ -82,15 +82,18 @@
     const link = document.querySelector('link[rel~="icon"]');
     try { icon = link ? link.href : new URL('/favicon.ico', location.href).href; } catch (_) {}
     let video = false;
+    let muted = false;
     for (const m of document.querySelectorAll('video,audio')) {
-      if (!m.paused && !m.ended && !m.muted && m.volume > 0) video = true;
+      if (m.paused || m.ended) continue;
+      if (!m.muted && m.volume > 0) video = true;
+      else muted = true;
     }
     return JSON.stringify({
       x: scrollX, y: scrollY, w: innerWidth, h: innerHeight,
       title: document.title, icon, forms,
       ws: sockets.filter((r) => { const s = r.deref(); return s && s.readyState <= 1; }).length,
       bu: beforeunload || typeof window.onbeforeunload === 'function',
-      edited, media: video,
+      edited, media: video, mq: muted && !video,
     });
   });
 

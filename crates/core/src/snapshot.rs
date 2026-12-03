@@ -83,6 +83,10 @@ pub struct PageState {
     pub edited: bool,
     /// Ein `<video>`/`<audio>` spielt mit Ton.
     pub media: bool,
+    /// Im Hauptdokument spielen nur stumme Medien (z. B. Autoplay-Video im Seitenkopf).
+    /// Servo meldet „spielt“ ohne Ton-Information – so lässt sich das aussortieren.
+    #[serde(rename = "mq")]
+    pub muted_only: bool,
 }
 
 impl PageState {

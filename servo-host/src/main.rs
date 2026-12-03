@@ -21,7 +21,7 @@
 //!                                  aus dem Ordner `filters` (neu) laden
 //!   clear_data | quit
 //! Ereignisse (hier → Lenny): ready, load_started, load_finished, title, open_url, ipc,
-//!   eval, cookies, cookies_set, screenshot, crashed, closed,
+//!   eval, cookies, cookies_set, screenshot, crashed, closed, media {id, playing},
 //!   filter_stats {id, page, session}  Zahlen der Seite, Zuwachs der Sitzungssummen
 //!
 //! Der Netzwerkfilter läuft hier im Prozess (gleicher Code wie in Lenny, Crate
@@ -53,7 +53,7 @@ use raw_window_handle::{RawWindowHandle, Win32WindowHandle};
 use serde_json::{Value, json};
 use servo::{
     AllowOrDenyRequest, ConsoleLogLevel, CookieSource, CreateNewWebViewRequest, Cursor, DevicePoint,
-    EmbedderControl, EmbedderControlId, EventLoopWaker,
+    EmbedderControl, EmbedderControlId, EventLoopWaker, MediaSessionEvent, MediaSessionPlaybackState,
     InputEvent, JSValue, LoadStatus, MouseButton as ServoMouseButton, MouseButtonAction,
     MouseButtonEvent, MouseLeftViewportEvent, MouseMoveEvent, Opts, Preferences, RenderingContext,
     Servo, ServoBuilder, StorageType, UserContentManager, UserScript, WebResourceLoad,
@@ -240,6 +240,8 @@ struct ViewDelegate {
     pending: RefCell<Option<Url>>,
     filter: Rc<Filter>,
     controls: Rc<controls::Controls>,
+    /// Spielen Medien (letzte Meldung der Media-Session)?
+    media: Cell<bool>,
 }
 
 impl ViewDelegate {
@@ -258,9 +260,24 @@ impl ViewDelegate {
             .and_then(|u| u.host_str().map(str::to_owned))
             .unwrap_or_else(|| "Diese Seite".to_owned())
     }
+
+    /// Meldet Lenny, ob Medien spielen (für „live bleiben“ beim Parken).
+    fn set_media(&self, playing: bool) {
+        if self.media.replace(playing) != playing {
+            emit(json!({"t": "media", "id": self.id, "playing": playing}));
+        }
+    }
 }
 
 impl WebViewDelegate for ViewDelegate {
+    /// `<video>`/`<audio>` startet oder pausiert – auch in iframes. Ob mit Ton, sagt Servo
+    /// nicht; Lenny gleicht das beim Parken mit dem Seitenzustand ab.
+    fn notify_media_session_event(&self, _: WebView, event: MediaSessionEvent) {
+        if let MediaSessionEvent::PlaybackStateChange(state) = event {
+            self.set_media(matches!(state, MediaSessionPlaybackState::Playing));
+        }
+    }
+
     fn notify_new_frame_ready(&self, _: WebView) {
         self.window.request_redraw();
     }
@@ -271,6 +288,7 @@ impl WebViewDelegate for ViewDelegate {
         // damit Lenny jede Seite als „gestartet → fertig“ sieht.
         let started = |d: &Self| {
             if !d.loading.replace(true) {
+                d.set_media(false);
                 emit(json!({"t": "load_started", "id": d.id, "url": url}));
             }
         };
@@ -641,6 +659,7 @@ impl State {
             pending: RefCell::new(None),
             filter: self.filter.clone(),
             controls: self.controls.clone(),
+            media: Cell::new(false),
         });
         let url = cmd["url"]
             .as_str()

@@ -30,7 +30,7 @@ Der schnellste und einfachste Browser. Spezifikation: [SPEC.md](SPEC.md).
   3. Danach wird auf die Live-Seite umgeschaltet.
   
   Gibt man eine geparkte Adresse erneut in die Omnibox ein, wird der Eintrag zurückgeholt statt doppelt angelegt.
-- **Live bleiben:** max. 3 Seiten. Gemeint sind Seiten mit Audio/Video mit Ton (WebView2 `IsDocumentPlayingAudio`, erfasst auch iframes), offenen WebSockets oder ungespeicherten Eingaben (`beforeunload` plus echte Eingabe). Sie behalten ihre WebView unsichtbar im Hintergrund, und das Zurückholen ist ein reines Umschalten. Alle 60 s wird geprüft, ob sie noch live sein müssen; sonst wird ihre WebView beendet. Jede WebView hat ihren eigenen Seitenkontext im Seiten-Compiler.
+- **Live bleiben:** max. 3 Seiten. Gemeint sind Seiten mit Audio/Video mit Ton (WebView2 `IsDocumentPlayingAudio`, Servo über seine Media-Session; beide erfassen auch iframes), offenen WebSockets oder ungespeicherten Eingaben (`beforeunload` plus echte Eingabe). Sie behalten ihre WebView unsichtbar im Hintergrund, und das Zurückholen ist ein reines Umschalten. Alle 60 s wird geprüft, ob sie noch live sein müssen; sonst wird ihre WebView beendet. Jede WebView hat ihren eigenen Seitenkontext im Seiten-Compiler.
 - **Start:** Die zuletzt angezeigte Seite kommt mit Screenshot zurück, noch bevor die WebView bereit ist.
 - **Altern:** Geparkte Seiten, die 7 Tage nicht angesehen wurden, verschwinden aus dem Stapel (der Verlauf bleibt). „Stapel leeren“ steht in den Einstellungen.
 
@@ -166,7 +166,8 @@ servo-host/            lenny-servo.exe: Servo-Einbettung (winit-Kindfenster, std
   - macOS (`WKContentRuleList`) ist noch nicht umgesetzt; nur Windows ist gebaut und getestet.
 - Zwei Engines:
   - Seiten-Compiler in Servo: Servo meldet keine Antwortgrößen, deshalb zählt jedes geladene Drittanbieter-Skript pauschal mit 30 KB ins Budget (WebView2: echte Content-Length). Das Consent-Skript läuft in Servo auch auf Domains mit „vollständig laden“. Anfragen von Service Workern (ohne Ansicht) werden nicht gefiltert. Bis der Filter-Cache geladen ist (Bruchteil einer Sekunde nach dem Servo-Start), bleibt die erste Seite ungefiltert; beim allerersten Lenny-Start ohne Cache gilt das, bis die Listen geladen sind.
-  - Servo: kein Audio-Erkennen für „live bleiben“, keine Ladefortschritts-Details, kein Farbwähler (`<input type=color>` behält seine Farbe), keine Tooltips, Eingabemethoden (IME) fehlen. Auswahllisten mit Mehrfachauswahl setzen pro Klick genau einen Eintrag.
+  - Servo meldet nur „Medien spielen“, nicht ob mit Ton. Spielen im Hauptdokument nur stumme Videos, zählt die Meldung nicht; ein stummes Video in einem iframe hält die Seite dagegen fälschlich live. Bei mehreren Medien gilt die letzte Start-/Pause-Meldung.
+  - Servo: keine Ladefortschritts-Details, kein Farbwähler (`<input type=color>` behält seine Farbe), keine Tooltips, Eingabemethoden (IME) fehlen. Auswahllisten mit Mehrfachauswahl setzen pro Klick genau einen Eintrag.
   - Servo liefert Cookies nur pro URL (nicht „alle“). Gelesen werden die für Startseite und Ziel-URL der Domain; Cookies mit engerem Pfad können beim Wechsel fehlen. Ob ein Cookie für Subdomains gilt, verrät Servo nicht – es wird als Host-Cookie übertragen.
   - Servo verbindet sich bei manchen Seiten nicht, wenn sie per IPv6 erreichbar sind (example.org: Zeitüberschreitung, obwohl Windows IPv6 kann). Die Heuristik erkennt die leere Seite und wechselt nach B.
   - Servo-Screenshots sind verlustfreie WebP (größer als die von WebView2).

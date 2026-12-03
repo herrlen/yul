@@ -602,6 +602,7 @@ impl Yul {
         let result = Parent::of(frame)
             .map_err(|e| anyhow::anyhow!("Fenster-Handle: {e}"))
             .and_then(|parent| {
+                parent.dark_title_bar();
                 self.parent = Some(parent);
                 self.web_context = Some(Box::new(WebContext::new(Some(self.data_dir.join("webview")))));
                 // Mit Snapshot bleibt die WebView verdeckt, bis der Zustand zurückgeschrieben ist.

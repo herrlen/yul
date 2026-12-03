@@ -146,6 +146,39 @@ impl Parent {
         }
     }
 
+    /// Dunkle Titelleiste passend zur Oberfläche. Ist Windows hell eingestellt, schaltet
+    /// winit das Fenster erst nach dem Anzeigen auf dunkel um; Windows zeichnet dabei nur
+    /// Text und Knöpfe neu (weiß), der Hintergrund bleibt hell, bis man ins Fenster klickt –
+    /// Minimieren/Schließen waren so unsichtbar. Deshalb Farben fest setzen und den Rahmen
+    /// neu zeichnen lassen.
+    pub fn dark_title_bar(&self) {
+        #[cfg(windows)]
+        if let Some(h) = self.hwnd() {
+            use windows::Win32::Foundation::HWND;
+            use windows::Win32::Graphics::Dwm::{
+                DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWINDOWATTRIBUTE,
+                DwmSetWindowAttribute,
+            };
+            use windows::Win32::UI::WindowsAndMessaging::{
+                SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
+            };
+            let hwnd = HWND(h as *mut _);
+            let set = |attr: DWMWINDOWATTRIBUTE, v: u32| {
+                // SAFETY: Zeiger auf einen lokalen u32, Größe passt zum Attribut.
+                unsafe { DwmSetWindowAttribute(hwnd, attr, (&raw const v).cast(), 4) }
+            };
+            let _ = set(DWMWA_USE_IMMERSIVE_DARK_MODE, 1);
+            // COLORREF = 0x00BBGGRR, wie egui-Panels (27, 27, 27). Windows 10 kennt diese
+            // beiden Attribute nicht – der Fehler wird ignoriert, dort reicht der Dunkelmodus.
+            let _ = set(DWMWA_CAPTION_COLOR, 0x001b_1b1b);
+            let _ = set(DWMWA_TEXT_COLOR, 0x00dc_dcdc);
+            // SAFETY: Das Hauptfenster lebt so lange wie die App.
+            let _ = unsafe {
+                SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE)
+            };
+        }
+    }
+
     /// Holt den Tastaturfokus ins Yul-Fenster zurück (z. B. aus dem Servo-Kindfenster).
     pub fn focus(&self) {
         #[cfg(windows)]
@@ -458,16 +491,30 @@ impl WebEngine {
             Backend::Wry(v) => v,
         };
         let (tx, ctx, id) = (self.events.clone(), self.repaint.clone(), self.id);
-        let done = Box::new(move |cap: Capture| {
+        let done = move |cap: Capture| {
             let _ = tx.send((id, EngineEvent::Captured(Box::new(cap))));
             ctx.request_repaint();
-        });
+        };
         #[cfg(windows)]
-        crate::snapshot_win::capture(view, with_images, done);
+        crate::snapshot_win::capture(view, with_images, Box::new(done));
+        // Andere Systeme (macOS): vorerst nur der Seitenzustand, ohne Bilder.
         #[cfg(not(windows))]
         {
             let _ = with_images;
-            done(Capture { url: view.url().unwrap_or_default(), ..Capture::default() });
+            let url = view.url().unwrap_or_default();
+            let started = std::time::Instant::now();
+            let once = std::sync::Mutex::new(Some(done));
+            let send = move |state: Option<PageState>| {
+                if let Some(done) = once.lock().ok().and_then(|mut d| d.take()) {
+                    done(Capture { url: url.clone(), state, took: started.elapsed(), ..Capture::default() });
+                }
+            };
+            let send = std::sync::Arc::new(send);
+            let cb = std::sync::Arc::clone(&send);
+            if let Err(e) = view.evaluate_script_with_callback(yul_core::snapshot::CAPTURE_JS, move |json| cb(PageState::parse(&json))) {
+                log::warn!("Snapshot: Seitenzustand nicht lesbar: {e}");
+                send(None);
+            }
         }
     }
 

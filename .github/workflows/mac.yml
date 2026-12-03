@@ -1,13 +1,17 @@
 # Baut Yul für macOS (Apple Silicon + Intel, eine Universal-App) und legt
-# Yul-macOS.zip als Artefakt des Laufs ab (Actions → Lauf → Artifacts).
+# Yul-macOS.dmg als Vorabversion „mac-test“ in die Releases dieses Repos.
 # Nur Engine B (WKWebView); Servo, Filter und Snapshot-Bilder kommen später.
-# Läuft nur von Hand oder bei Pushes auf den Zweig „mac“ – macOS-Minuten zählen 10-fach.
+# Läuft nur von Hand (gh workflow run mac.yml) oder bei Pushes auf den Zweig „mac“ –
+# macOS-Minuten zählen 10-fach.
 name: mac
 
 on:
   workflow_dispatch:
   push:
     branches: [mac]
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -50,10 +54,17 @@ jobs:
           sed "s/@VERSION@/$VERSION/g" packaging/macos/Info.plist > "$APP/Contents/Info.plist"
           # Ohne Apple-Entwicklerkonto: Ad-hoc-Signatur (Pflicht auf Apple Silicon).
           codesign --force --deep --sign - "$APP"
-          cd dist && ditto -c -k --keepParent Yul.app Yul-macOS.zip
+          # DMG mit Verknüpfung zu „Programme“ zum Hineinziehen.
+          mkdir -p dist/dmg && cp -R "$APP" dist/dmg/ && ln -s /Applications dist/dmg/Programme
+          hdiutil create -volname Yul -srcfolder dist/dmg -ov -format UDZO dist/Yul-macOS.dmg
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Yul-macOS
-          path: dist/Yul-macOS.zip
-          retention-days: 30
+      # Als Release „mac-test“ (Vorabversion) in diesem Repo statt als Actions-Artefakt:
+      # Artefakte kommen immer als ZIP, das der Mac-Archivierer oft nicht öffnet.
+      - name: Veröffentlichen (mac-test)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete mac-test --yes --cleanup-tag || true
+          gh release create mac-test dist/Yul-macOS.dmg --prerelease --target "$GITHUB_SHA" \
+            --title "Yul für Mac (Testversion)" \
+            --notes "Yul-macOS.dmg öffnen, Yul in „Programme“ ziehen, beim ersten Start Rechtsklick → Öffnen (nicht von Apple signiert). Stand: $GITHUB_SHA"

@@ -252,6 +252,8 @@ pub struct Yul {
     // Messwerte für das Debug-Panel.
     t0: Instant,
     frames: u64,
+    /// Fenstergröße einmalig an den Bildschirm angepasst (siehe `fit_window_to_monitor`).
+    window_fitted: bool,
     omnibox_ready: Option<Duration>,
     engine_ready: Option<Duration>,
     first_paint_snapshot: Option<Duration>,
@@ -398,6 +400,7 @@ impl Yul {
             switches: 0,
             t0,
             frames: 0,
+            window_fitted: false,
             omnibox_ready: None,
             engine_ready: None,
             first_paint_snapshot: None,
@@ -2257,6 +2260,44 @@ impl Yul {
     }
 
     /// Beim Start: Screenshot der zuletzt angezeigten Seite schon vor der WebView zeigen.
+    /// Die Startgröße (1280×820 Punkte) passt auf kleinen oder hoch skalierten Bildschirmen
+    /// (z. B. 1920×1080 bei 125 % = 1536×864 Punkte) nicht: Windows setzt das Fenster dann
+    /// versetzt hin und es ragt unten aus dem Bild. Einmal beim Start prüfen und notfalls
+    /// auf 90 % des Bildschirms verkleinern und zentrieren.
+    fn fit_window_to_monitor(&mut self, ctx: &egui::Context) {
+        if self.window_fitted {
+            return;
+        }
+        let (monitor, outer, inner) =
+            ctx.input(|i| (i.viewport().monitor_size, i.viewport().outer_rect, i.viewport().inner_rect));
+        let (Some(monitor), Some(outer), Some(inner)) = (monitor, outer, inner) else {
+            // Infos kommen erst nach ein paar Frames; nicht ewig warten.
+            self.window_fitted = self.frames > 30;
+            return;
+        };
+        self.window_fitted = true;
+        if monitor.x <= 0.0 || monitor.y <= 0.0 {
+            return;
+        }
+        // Nur der Hauptbildschirm beginnt sicher bei (0, 0) – auf anderen nichts verschieben.
+        let on_primary = outer.min.x >= 0.0 && outer.min.y >= 0.0 && outer.min.x < monitor.x && outer.min.y < monitor.y;
+        let fits = outer.width() <= monitor.x && outer.height() <= monitor.y;
+        if !on_primary || (fits && outer.max.x <= monitor.x && outer.max.y <= monitor.y) {
+            return;
+        }
+        let deco = outer.size() - inner.size();
+        let target = (monitor * 0.9).min(outer.size());
+        let new_inner = (target - deco).max(egui::vec2(480.0, 320.0));
+        let new_outer = new_inner + deco;
+        let pos = ((monitor - new_outer) * 0.5).max(egui::Vec2::ZERO);
+        log::info!(
+            "Fenster {:.0}×{:.0} passt nicht auf {:.0}×{:.0} – verkleinert auf {:.0}×{:.0}",
+            outer.width(), outer.height(), monitor.x, monitor.y, new_outer.x, new_outer.y
+        );
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(new_inner));
+        ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(pos.to_pos2()));
+    }
+
     fn prepare_startup_reveal(&mut self) {
         let Some(snap) = &self.startup_snapshot else { return };
         let Some(files) = &self.snap_files else { return };
@@ -2323,6 +2364,7 @@ impl eframe::App for Yul {
         if self.frames == 2 {
             self.prepare_startup_reveal();
         }
+        self.fit_window_to_monitor(&ctx);
         self.ensure_engine(frame);
         self.handle_filter_updates();
         if let Some(h) = &self.servo {

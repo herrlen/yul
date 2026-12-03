@@ -87,6 +87,16 @@ Der schnellste und einfachste Browser. Spezifikation: [SPEC.md](SPEC.md).
 - Debug-Panel: Hit-Rate (Navigationen aus dem Pool / alle), letzte Einblendzeit, Zahl vorgeladener Seiten, Sparmodus.
 - **Servo (Engine A)**: Lenny meldet dem Servo-Prozess die vorgeladenen URLs (`pool`-Befehl); dessen `WebViewDelegate::request_navigation` lehnt Sprünge dorthin ab und meldet `use_prerender`. Vorgeladene Servo-Ansichten sind unsichtbare Kindfenster in richtiger Größe. Lennys Seite des Umschaltens dauert unter 1 ms; Servo zeichnet danach in seinem eigenen Prozess (nicht mitgemessen).
 
+### Auto-Update
+SPEC: „Servo muss Lenny selbst aktuell halten (Auto-Update ab Phase 4 Pflicht)“. Code: `crates/update` (Logik + Werkzeug `lenny-release`), `crates/app/src/updater.rs`.
+- **Quelle**: öffentliches Repo [herrlen/lenny-releases](https://github.com/herrlen/lenny-releases) (der Quellcode liegt privat in `herrlen/lenny`). Lenny lädt `releases/latest/download/manifest.json` und `manifest.json.sig`.
+- **Signatur**: Ed25519 über die exakten Manifest-Bytes; der öffentliche Schlüssel ist in Lenny eingebaut. Ein Manifest mit falscher Signatur, unzulässigen Pfaden (`..`, Laufwerke) oder Nicht-HTTPS-URLs wird verworfen. Jede Datei wird gegen Größe und SHA-256 aus dem Manifest geprüft.
+- **Delta**: Geladen wird nur, was sich gegenüber dem Programmordner geändert hat (meist nur `lenny.exe`, ca. 21 MB statt 340 MB mit Servo). Das Manifest verweist für unveränderte Dateien auf ältere Releases – alte Releases daher nicht löschen.
+- **Ablauf**: 30 s nach dem Start, danach alle 6 h prüfen; geänderte Dateien nach `update\<version>\` neben der exe laden. Ist alles da, erscheint in der Leiste „Update“ (Klick = Neustart). Spätestens beim nächsten Start werden die Dateien vor allem anderen ausgetauscht: alte umbenennen (`*.lenny-old`, geht auch bei laufender exe), neue einsetzen, bei Fehlern alles zurück. Die alten Dateien löscht der Start danach.
+- Debug-Panel: Version und Update-Status. Zum Testen: `LENNY_NO_UPDATE` (aus), `LENNY_UPDATE_URL`, `LENNY_UPDATE_KEY`, `LENNY_UPDATE_DELAY` (Sekunden).
+- **Release veröffentlichen**: Version in `Cargo.toml` erhöhen und committen, bei Servo-Änderungen `.\servo-host\build.ps1`, dann `.\release.ps1 -Notes "…"` (baut, signiert, lädt als Entwurf hoch, veröffentlicht, setzt Git-Tag). `-DryRun` baut nur Manifest und Liste. Der private Schlüssel liegt unter `%USERPROFILE%\.lenny-release\update-signing.key` – **sichern**: ohne ihn kann keine installierte Lenny-Version mehr Updates annehmen.
+- Grenzen: kein Code-Signing der exe (SPEC Punkt 5, Windows SmartScreen warnt bei Downloads); Lenny muss in einem beschreibbaren Ordner liegen; Dateien, die ein Release nicht mehr enthält, bleiben liegen.
+
 ## Bauen
 
 Es ist kein lokales Rust nötig. Gebaut wird im Docker-Container (Linux) mit Cross-Compile nach `x86_64-pc-windows-gnu`.
@@ -96,6 +106,7 @@ Es ist kein lokales Rust nötig. Gebaut wird im Docker-Container (Linux) mit Cro
 .\build.ps1 debug     # Debug-Build mit Konsole  ->  D:\lenny\dist\lenny-debug.exe
 .\build.ps1 test      # nur Tests von lenny-core
 .\build.ps1 check     # clippy (-D warnings) für das Windows-Ziel
+.\build.ps1 tools     # lenny-release.exe (Release-Werkzeug)  ->  D:\lenny\tools
 ```
 
 `WebView2Loader.dll` muss neben der exe liegen. Der Ausgabeordner liegt bewusst außerhalb von OneDrive (OneDrive hielt dort laufende exe-Dateien fest); `$env:LENNY_DIST` setzt einen anderen. Debug-Logs: `$env:RUST_LOG="lenny=debug"; D:\lenny\dist\lenny-debug.exe`. Jede Filter-Entscheidung einzeln: `RUST_LOG=lenny_requests=debug`. Mit `$env:LENNY_DATA_DIR="C:\irgendwo"` läuft Lenny mit einem eigenen Profil, z. B. für Tests neben dem normalen.

@@ -13,12 +13,17 @@ mod servo_host;
 #[cfg(windows)]
 mod snapshot_win;
 mod stack;
+mod updater;
 
 use std::time::Instant;
 
 fn main() -> eframe::Result {
     let t0 = Instant::now();
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("lenny=info")).init();
+    // Bereitliegendes Update einspielen, bevor Fenster, Profil oder Servo benutzt werden.
+    if updater::apply_pending() {
+        return Ok(());
+    }
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()

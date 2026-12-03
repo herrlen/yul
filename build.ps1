@@ -3,9 +3,10 @@
 #   .\build.ps1 test       -> nur Tests (lenny-core, Linux-Container)
 #   .\build.ps1 check      -> clippy für das Windows-Ziel
 #   .\build.ps1 debug      -> Debug-Build nach D:\lenny\dist
+#   .\build.ps1 tools      -> lenny-release.exe (Release-Werkzeug) nach D:\lenny\tools
 # Ausgabeordner: $env:LENNY_DIST, sonst D:\lenny\dist – bewusst außerhalb des
 # OneDrive-Ordners (OneDrive sperrte dort laufende exe-Dateien).
-param([ValidateSet('release','test','check','debug')][string]$Task = 'release')
+param([ValidateSet('release','test','check','debug','tools')][string]$Task = 'release')
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $dist = if ($env:LENNY_DIST) { $env:LENNY_DIST } else { 'D:\lenny\dist' }
@@ -42,10 +43,11 @@ if ($Task -in 'debug', 'release') {
   }
 }
 $cmd = switch ($Task) {
-  'test'    { 'cargo test -p lenny-core -p lenny-compiler' }
+  'test'    { 'cargo test -p lenny-core -p lenny-compiler -p lenny-update' }
   'check'   { "cargo clippy --workspace --target $win -- -D warnings" }
   'debug'   { "cargo build -p lenny --target $win && $loader && cp /target/$win/debug/lenny.exe /out/lenny-debug.exe" }
-  'release' { "cargo test -p lenny-core -p lenny-compiler && cargo build -p lenny --release --target $win && $loader && cp /target/$win/release/lenny.exe /out/lenny.exe" }
+  'tools'   { "cargo build -p lenny-update --bin lenny-release --release --target $win && cp /target/$win/release/lenny-release.exe /out/" }
+  'release' { "cargo test -p lenny-core -p lenny-compiler -p lenny-update && cargo build -p lenny --release --target $win && $loader && cp /target/$win/release/lenny.exe /out/lenny.exe" }
 }
 
 docker run --rm `
@@ -55,6 +57,8 @@ docker run --rm `
   -v lenny-target:/target `
   lenny-build sh -c $cmd
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
+# Das Release-Werkzeug wird nicht ausgeliefert – eigener Ordner.
+if ($Task -eq 'tools') { $dist = if ($env:LENNY_TOOLS) { $env:LENNY_TOOLS } else { 'D:\lenny\tools' }; New-Item -ItemType Directory -Force $dist | Out-Null }
 foreach ($f in Get-ChildItem $out -File) {
   $target = Join-Path $dist $f.Name
   # Unveränderte Dateien (z. B. WebView2Loader.dll) nicht anfassen – eine laufende Instanz sperrt sie.

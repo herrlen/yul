@@ -30,6 +30,7 @@ use prerender::{Adopt, PoolStats, Prerender, Signals};
 use crate::keys::{self, Action};
 use crate::servo_host::ServoHost;
 use crate::stack::{self, Stack, StackAction};
+use crate::updater::Updater;
 
 const BAR_HEIGHT: f32 = 40.0;
 const SUGGESTION_HEIGHT: f32 = 28.0;
@@ -226,6 +227,10 @@ pub struct Lenny {
     /// Akku, Energiesparmodus, getaktete Verbindung → Pool = 0.
     power: PowerWatch,
 
+    /// Auto-Update; nach Klick auf „Update“ startet Lenny beim Beenden neu.
+    updater: Updater,
+    restart_on_exit: bool,
+
     // Messwerte für das Debug-Panel.
     t0: Instant,
     frames: u64,
@@ -320,6 +325,8 @@ impl Lenny {
             close_later: Vec::new(),
             adopt: None,
             power: PowerWatch::start(cc.egui_ctx.clone()),
+            updater: Updater::start(cc.egui_ctx.clone()),
+            restart_on_exit: false,
             omnibox: current_url.clone(),
             current_url,
             store,
@@ -1449,7 +1456,11 @@ impl Lenny {
                 }
                 self.select_all_pending = false;
             }
-            let right_width = 64.0 + 56.0 + 62.0; // KI-Schalter + Compiler-Schild + Stapel
+            let update_ready = self.updater.ready();
+            let mut right_width = 64.0 + 56.0 + 62.0; // KI-Schalter + Compiler-Schild + Stapel
+            if update_ready.is_some() {
+                right_width += 66.0;
+            }
             let edit = egui::TextEdit::singleline(&mut self.omnibox)
                 .id(self.omnibox_id)
                 .hint_text("Suchen oder Adresse eingeben")
@@ -1482,6 +1493,17 @@ impl Lenny {
                 }
             }
 
+            if let Some(v) = &update_ready {
+                let label = RichText::new(" Update ").monospace().color(Color32::BLACK).background_color(Color32::from_rgb(80, 190, 120));
+                if ui
+                    .add(egui::Label::new(label).sense(egui::Sense::click()))
+                    .on_hover_text(format!("Lenny {v} ist geladen – klicken zum Neustarten (sonst beim nächsten Start)"))
+                    .clicked()
+                {
+                    self.restart_on_exit = true;
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
             let stack_open = matches!(self.overlay, Overlay::Stack(_));
             let stack = RichText::new(" Stapel ").monospace().color(if stack_open { Color32::BLACK } else { Color32::LIGHT_GRAY });
             let stack = if stack_open { stack.background_color(Color32::from_rgb(90, 160, 255)) } else { stack };
@@ -1943,6 +1965,15 @@ impl Lenny {
             );
             let saver = self.power.current().reason().map_or("aus".to_owned(), |r| format!("an ({r})"));
             row(ui, "Sparmodus (kein Vorladen)", &saver, "–");
+            let checked = self.updater.checked().map_or(String::new(), |t| {
+                format!(", geprüft vor {} min", t.elapsed().as_secs() / 60)
+            });
+            row(
+                ui,
+                &format!("Update (Version {})", crate::updater::VERSION),
+                &format!("{}{checked}", self.updater.status().text()),
+                "–",
+            );
             let c = self.compiler.borrow();
             let rate = c.session.third_party_block_rate().map_or("–".to_owned(), |r| format!("{r:.0} %"));
             row(ui, "Blockierte Drittanbieter-Requests (Sitzung)", &rate, "> 40 %");
@@ -2087,6 +2118,12 @@ impl Lenny {
 }
 
 impl eframe::App for Lenny {
+    fn on_exit(&mut self) {
+        if self.restart_on_exit {
+            crate::updater::restart();
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let page_bg = ui.visuals().extreme_bg_color;

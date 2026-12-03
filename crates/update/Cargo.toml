@@ -1,0 +1,22 @@
+[package]
+name = "lenny-update"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Lenny Auto-Update: signiertes Manifest, Delta-Download, Austausch beim Start"
+
+[[bin]]
+# Werkzeug für Releases (Schlüssel erzeugen, Manifest bauen und signieren). Wird nicht ausgeliefert.
+name = "lenny-release"
+path = "src/bin/release.rs"
+
+[dependencies]
+anyhow.workspace = true
+log.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+ed25519-dalek = "2"
+base64 = "0.22"
+getrandom = "0.3"
+ureq = "3"

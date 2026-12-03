@@ -23,6 +23,10 @@ $tag = "v$version"
 if (-not (Test-Path $tool)) { Fail "$tool fehlt – erst .\build.ps1 tools" }
 if (-not (Test-Path $key)) { Fail "Signaturschlüssel $key fehlt" }
 if (git -C $root status --porcelain) { Fail 'Arbeitskopie nicht sauber – erst committen' }
+# Die Mac-Version baut GitHub Actions (mac.yml) aus origin/main – genau dieser Stand muss dort liegen.
+git -C $root fetch -q origin main
+$head = "$(git -C $root rev-parse HEAD)".Trim()
+if ($head -ne "$(git -C $root rev-parse origin/main)".Trim()) { Fail 'Stand ist nicht auf GitHub (origin/main) – erst git push' }
 gh release view $tag --repo $repo *> $null
 if ($LASTEXITCODE -eq 0) { Fail "Release $tag gibt es schon – Version in Cargo.toml erhöhen" }
 
@@ -64,6 +68,30 @@ $zip = Join-Path "$work\assets" $zipName
 Compress-Archive -Path $zipDir -DestinationPath $zip -CompressionLevel Optimal -Force
 $assets += $zip
 Write-Host "${zipName}: $([math]::Round((Get-Item $zip).Length / 1MB)) MB"
+
+# Mac-Version (nur Engine B): liegt als Vorabversion „mac-test“ im Quell-Repo und muss vom
+# selben Commit stammen – sonst den Mac-Build starten und abwarten.
+$srcRepo = 'herrlen/yul'
+$dmgName = 'Yul-macOS.dmg'
+$macSha = "$(gh release view mac-test --repo $srcRepo --json targetCommitish --jq .targetCommitish)".Trim()
+if ($macSha -ne $head) {
+  Write-Host 'Mac-Version für diesen Stand fehlt – starte den Mac-Build (ca. 10 min) …'
+  gh workflow run mac.yml --repo $srcRepo --ref main
+  if ($LASTEXITCODE) { Fail 'Mac-Build starten fehlgeschlagen' }
+  $run = $null
+  for ($i = 0; $i -lt 20 -and -not $run; $i++) {
+    Start-Sleep 5
+    $run = gh run list --repo $srcRepo --workflow mac.yml --limit 5 --json databaseId,headSha | ConvertFrom-Json |
+      Where-Object { $_.headSha -eq $head } | Select-Object -First 1
+  }
+  if (-not $run) { Fail 'Mac-Build nicht gefunden' }
+  gh run watch $run.databaseId --repo $srcRepo --exit-status --interval 30 *> $null
+  if ($LASTEXITCODE) { Fail "Mac-Build fehlgeschlagen: https://github.com/$srcRepo/actions/runs/$($run.databaseId)" }
+}
+gh release download mac-test --repo $srcRepo --pattern $dmgName --dir "$work\assets" --clobber
+if ($LASTEXITCODE -or -not (Test-Path "$work\assets\$dmgName")) { Fail 'Mac-Version herunterladen fehlgeschlagen' }
+$assets += Join-Path "$work\assets" $dmgName
+Write-Host "${dmgName}: $([math]::Round((Get-Item "$work\assets\$dmgName").Length / 1MB)) MB"
 if ($DryRun) { Write-Host "Trockenlauf: $($assets.Count) Dateien + Manifest lägen in $work"; exit 0 }
 
 # 4) Als Entwurf anlegen, hochladen, erst dann veröffentlichen – sonst sähe Yul ein
@@ -76,7 +104,17 @@ $install = @"
 2. Entpacken, z. B. nach ``%LOCALAPPDATA%\Programs\Yul``
 3. ``yul.exe`` starten. Windows warnt beim ersten Start („Der Computer wurde durch Windows geschützt“), weil Yul noch nicht signiert ist: **Weitere Informationen → Trotzdem ausführen**.
 
-Updates lädt Yul danach selbst. Die übrigen Dateien dieses Releases sind für den Auto-Updater.
+Updates lädt Yul danach selbst.
+
+## Installieren (macOS 11 oder neuer, Apple Silicon und Intel) – Vorschau
+
+1. **[$dmgName](https://github.com/$repo/releases/latest/download/$dmgName)** herunterladen und öffnen
+2. Yul in „Programme“ ziehen
+3. Yul starten. macOS meldet, dass Yul nicht auf Schadsoftware überprüft werden konnte (Yul ist noch nicht von Apple signiert): Meldung mit **Fertig** schließen, dann **Systemeinstellungen → Datenschutz & Sicherheit → Trotzdem öffnen**.
+
+Auf dem Mac gibt es bisher nur die System-Engine, noch keinen Werbefilter, keine Bilder im Stapel und kein Auto-Update – neue Versionen bitte selbst herunterladen.
+
+Die übrigen Dateien dieses Releases sind für den Auto-Updater (Windows).
 "@
 $body = if ($Notes) { "$Notes`n`n$install" } else { $install }
 gh release create $tag --repo $repo --draft --title $title --notes $body

@@ -39,6 +39,7 @@ Der schnellste und einfachste Browser. Spezifikation: [SPEC.md](SPEC.md).
   - Warum nicht im selben Prozess: Servo ist groß und jung. Ein Absturz reißt so nur Engine A mit, Lenny bleibt stehen und lädt die Seite in Engine B. Außerdem baut Lenny selbst weiter per Docker; nur der Servo-Teil braucht MSVC.
   - Lennys Seiten-Skripte (Kürzel, kosmetische Filter, Snapshot-Zustand, Health) laufen unverändert auch in Servo. `window.ipc.postMessage` wird dort über die Konsole nachgebildet.
   - **Netzwerk-Filter und Skript-Budget auch in Servo:** Der Servo-Prozess filtert jede Anfrage selbst (`WebViewDelegate::load_web_resource`) mit demselben Code wie Engine B (Crate `crates/compiler`). Die Engine liest er aus Lennys Cache (`data\filters`); Einstellungen, „vollständig laden“-Ausnahmen und neue Filterstände schickt Lenny bei jeder Änderung. Die Zahlen gehen zurück an Lenny (Schild in der Leiste, Debug-Panel). Blockierte Anfragen enden für die Seite als Netzwerkfehler.
+  - **Dialoge und Menüs in Servo** erscheinen als echte Windows-Fenster über der Seite: `alert`/`confirm`/`prompt` (Titel „<Domain> meldet“, damit sie nicht wie Lenny selbst aussehen), „Seite verlassen?“, Dateiauswahl, Auswahllisten (`<select>`) und das Rechtsklick-Menü (Zurück, Kopieren, Einfügen, Link-Adresse kopieren …). Lenny kann sie nicht selbst zeichnen, weil das Servo-Fenster über der Shell liegt.
   - Snapshots, Cookie-Lesen/-Setzen, Vor/Zurück, Neu laden und Popups (`window.open` → neuer Stapel-Eintrag) gehen in beiden Engines.
   - Servo-Profil (Cookies) in `data\servo`.
 - **Ohne `lenny-servo.exe`** geht alles an Engine B. Zum Testen ohne Servo gibt es im Debug-Panel weiterhin den **Platzhalter**: eine zweite WebView2 mit eigenem Profil (`data\webview-a`).
@@ -127,6 +128,8 @@ crates/app             lenny: eframe/egui-Shell
 docker/                Build-Image (rust + mingw-w64)
 servo-host/            lenny-servo.exe: Servo-Einbettung (winit-Kindfenster, stdin/stdout-Protokoll),
                        wird im Servo-Workspace gebaut (MSVC); keyutils.rs stammt aus servoshell (MPL-2.0)
+  src/controls.rs      Dialoge (alert/confirm/prompt, „Seite verlassen?“), Dateiauswahl, Auswahllisten,
+                       Kontextmenü als native Windows-UI, je Dialog ein eigener Thread
 ```
 
 ## Messwerte (Release, Windows 11)
@@ -163,7 +166,7 @@ servo-host/            lenny-servo.exe: Servo-Einbettung (winit-Kindfenster, std
   - macOS (`WKContentRuleList`) ist noch nicht umgesetzt; nur Windows ist gebaut und getestet.
 - Zwei Engines:
   - Seiten-Compiler in Servo: Servo meldet keine Antwortgrößen, deshalb zählt jedes geladene Drittanbieter-Skript pauschal mit 30 KB ins Budget (WebView2: echte Content-Length). Das Consent-Skript läuft in Servo auch auf Domains mit „vollständig laden“. Anfragen von Service Workern (ohne Ansicht) werden nicht gefiltert. Bis der Filter-Cache geladen ist (Bruchteil einer Sekunde nach dem Servo-Start), bleibt die erste Seite ungefiltert; beim allerersten Lenny-Start ohne Cache gilt das, bis die Listen geladen sind.
-  - Servo: kein Audio-Erkennen für „live bleiben“, keine Ladefortschritts-Details, Kontextmenü/Dialoge (alert, Dateiauswahl) noch nicht angebunden, keine Zwischenablage-Kürzel geprüft, Eingabemethoden (IME) fehlen.
+  - Servo: kein Audio-Erkennen für „live bleiben“, keine Ladefortschritts-Details, kein Farbwähler (`<input type=color>` behält seine Farbe), keine Tooltips, Eingabemethoden (IME) fehlen. Auswahllisten mit Mehrfachauswahl setzen pro Klick genau einen Eintrag.
   - Servo liefert Cookies nur pro URL (nicht „alle“). Gelesen werden die für Startseite und Ziel-URL der Domain; Cookies mit engerem Pfad können beim Wechsel fehlen. Ob ein Cookie für Subdomains gilt, verrät Servo nicht – es wird als Host-Cookie übertragen.
   - Servo verbindet sich bei manchen Seiten nicht, wenn sie per IPv6 erreichbar sind (example.org: Zeitüberschreitung, obwohl Windows IPv6 kann). Die Heuristik erkennt die leere Seite und wechselt nach B.
   - Servo-Screenshots sind verlustfreie WebP (größer als die von WebView2).

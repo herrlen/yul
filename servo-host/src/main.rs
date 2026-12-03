@@ -34,6 +34,9 @@
 #[allow(dead_code)]
 mod keyutils;
 
+// Dialoge, Auswahllisten, Dateiauswahl, Kontextmenü (native Windows-UI).
+mod controls;
+
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
@@ -49,7 +52,8 @@ use lenny_compiler::{Compiler, FilterEngine, ListStore, ListsInfo, ResourceType,
 use raw_window_handle::{RawWindowHandle, Win32WindowHandle};
 use serde_json::{Value, json};
 use servo::{
-    ConsoleLogLevel, CookieSource, CreateNewWebViewRequest, Cursor, DevicePoint, EventLoopWaker,
+    AllowOrDenyRequest, ConsoleLogLevel, CookieSource, CreateNewWebViewRequest, Cursor, DevicePoint,
+    EmbedderControl, EmbedderControlId, EventLoopWaker,
     InputEvent, JSValue, LoadStatus, MouseButton as ServoMouseButton, MouseButtonAction,
     MouseButtonEvent, MouseLeftViewportEvent, MouseMoveEvent, Opts, Preferences, RenderingContext,
     Servo, ServoBuilder, StorageType, UserContentManager, UserScript, WebResourceLoad,
@@ -101,6 +105,8 @@ enum UserEvent {
     StdinClosed,
     /// Filter-Engine aus Lennys Cache, im Hintergrund geladen.
     Filters(Box<FilterEngine>, ListsInfo),
+    /// Antwort eines Dialogs (siehe `controls`).
+    Control(u64, controls::Answer),
 }
 
 /// Servo meldet keine Antwortgrößen; geladene Drittanbieter-Skripte zählen deshalb mit
@@ -233,6 +239,7 @@ struct ViewDelegate {
     ready: Cell<bool>,
     pending: RefCell<Option<Url>>,
     filter: Rc<Filter>,
+    controls: Rc<controls::Controls>,
 }
 
 impl ViewDelegate {
@@ -242,6 +249,14 @@ impl ViewDelegate {
         } else {
             *self.pending.borrow_mut() = Some(url);
         }
+    }
+
+    /// Host der Seite für Dialogtitel („example.org meldet“).
+    fn site(webview: &WebView) -> String {
+        webview
+            .url()
+            .and_then(|u| u.host_str().map(str::to_owned))
+            .unwrap_or_else(|| "Diese Seite".to_owned())
     }
 }
 
@@ -297,6 +312,18 @@ impl WebViewDelegate for ViewDelegate {
         self.filter.check(self.id, load);
     }
 
+    fn show_embedder_control(&self, webview: WebView, control: EmbedderControl) {
+        self.controls.show(hwnd_of(&self.window), &Self::site(&webview), control);
+    }
+
+    fn hide_embedder_control(&self, _: WebView, id: EmbedderControlId) {
+        self.controls.hide(id);
+    }
+
+    fn request_unload(&self, webview: WebView, request: AllowOrDenyRequest) {
+        self.controls.unload(hwnd_of(&self.window), &Self::site(&webview), request);
+    }
+
     fn notify_crashed(&self, _: WebView, reason: String, _backtrace: Option<String>) {
         emit(json!({"t": "crashed", "id": self.id, "reason": reason}));
     }
@@ -334,6 +361,7 @@ struct State {
     views: RefCell<HashMap<u64, Rc<View>>>,
     by_window: RefCell<HashMap<WindowId, u64>>,
     filter: Rc<Filter>,
+    controls: Rc<controls::Controls>,
     proxy: EventLoopProxy<UserEvent>,
 }
 
@@ -363,6 +391,7 @@ impl ApplicationHandler<UserEvent> for App {
             views: RefCell::default(),
             by_window: RefCell::default(),
             filter: Rc::new(Filter::new()),
+            controls: Rc::new(controls::Controls::new(waker.0.clone())),
             proxy: waker.0.clone(),
         }));
         emit(json!({"t": "ready", "pid": std::process::id()}));
@@ -390,6 +419,10 @@ impl ApplicationHandler<UserEvent> for App {
                 state.servo.spin_event_loop();
             },
             UserEvent::StdinClosed => event_loop.exit(),
+            UserEvent::Control(token, answer) => {
+                state.controls.answer(token, answer);
+                state.servo.spin_event_loop();
+            },
             UserEvent::Filters(engine, info) => {
                 emit(json!({"t": "filters_loaded", "rules": info.total_rules(), "ms": info.load_ms}));
                 state.filter.comp.borrow_mut().set_engine(*engine, info);
@@ -607,6 +640,7 @@ impl State {
             ready: Cell::new(false),
             pending: RefCell::new(None),
             filter: self.filter.clone(),
+            controls: self.controls.clone(),
         });
         let url = cmd["url"]
             .as_str()

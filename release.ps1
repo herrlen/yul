@@ -32,7 +32,7 @@ if ($LASTEXITCODE) { Fail 'Build fehlgeschlagen' }
 if (-not (Test-Path "$dist\servo\yul-servo.exe")) { Fail "Servo fehlt in $dist\servo" }
 
 # 2) Voriges Manifest holen (für Delta), dann neues bauen und signieren.
-$work = Join-Path (Split-Path $dist) "release\$tag"
+$work = Join-Path $env:LOCALAPPDATA "yul-build\release\$tag"
 if (Test-Path $work) { Remove-Item $work -Recurse -Force }
 New-Item -ItemType Directory -Force "$work\prev", "$work\assets" | Out-Null
 $prevArgs = @()

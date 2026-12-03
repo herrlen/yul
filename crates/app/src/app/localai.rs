@@ -1,0 +1,415 @@
+//! Lokales Modell (Punkt 5, Lokal-Modus): Einrichten (Download + Entpacken) und die beiden
+//! llama.cpp-Server starten/stoppen. Daten und Prüfsummen: [`yul_core::localai`].
+//!
+//! - Die Server laufen nur, solange der Schalter auf „Lokal“ steht und das Yul-Modell
+//!   eingestellt ist; gestartet wird erst bei Bedarf (erste KI-Anfrage, Embeddings).
+//! - Unter Windows hängen sie an einem Job-Objekt: endet Yul (auch per Absturz), beendet
+//!   Windows die Server mit.
+
+use std::path::{Path, PathBuf};
+use std::process::Child;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use anyhow::{Context, Result};
+use egui::{Color32, RichText};
+use yul_core::AiMode;
+use yul_core::localai::{self, PARTS};
+
+use super::{Overlay, Yul};
+
+/// Fortschritt der Einrichtung (vom Download-Thread geschrieben).
+#[derive(Default, Clone)]
+pub struct Progress {
+    pub step: String,
+    pub done: u64,
+    pub total: u64,
+    pub error: Option<String>,
+    pub finished: bool,
+}
+
+/// Inhalt des Einrichtungs-Overlays.
+pub struct SetupView {
+    dir: String,
+    run: Option<(Arc<Mutex<Progress>>, Arc<AtomicBool>)>,
+}
+
+/// Die beiden Server des Yul-Modells.
+#[derive(Default)]
+pub struct LocalServers {
+    chat: Option<Child>,
+    embed: Option<Child>,
+    #[cfg(windows)]
+    job: Option<Job>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Server {
+    Chat,
+    Embed,
+}
+
+impl LocalServers {
+    fn slot(&mut self, s: Server) -> &mut Option<Child> {
+        match s {
+            Server::Chat => &mut self.chat,
+            Server::Embed => &mut self.embed,
+        }
+    }
+
+    pub fn running(&mut self, s: Server) -> bool {
+        self.slot(s).as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None)))
+    }
+
+    /// Server starten, falls er nicht läuft.
+    fn start(&mut self, dir: &Path, s: Server) -> Result<()> {
+        if self.running(s) {
+            return Ok(());
+        }
+        let exe = localai::server_exe(dir);
+        let args = match s {
+            Server::Chat => localai::chat_args(dir),
+            Server::Embed => localai::embed_args(dir),
+        };
+        let mut cmd = std::process::Command::new(&exe);
+        cmd.args(&args).current_dir(exe.parent().unwrap_or(dir));
+        cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        let child = cmd.spawn().with_context(|| format!("{} starten", exe.display()))?;
+        #[cfg(windows)]
+        {
+            if self.job.is_none() {
+                self.job = Job::new().map_err(|e| log::warn!("Job-Objekt: {e:#}")).ok();
+            }
+            if let Some(job) = &self.job {
+                job.assign(&child);
+            }
+        }
+        log::info!("Lokales Modell: {s:?}-Server gestartet (PID {})", child.id());
+        *self.slot(s) = Some(child);
+        Ok(())
+    }
+
+    pub fn stop_all(&mut self) {
+        for s in [Server::Chat, Server::Embed] {
+            if let Some(mut c) = self.slot(s).take() {
+                let _ = c.kill();
+                let _ = c.wait();
+                log::info!("Lokales Modell: {s:?}-Server beendet");
+            }
+        }
+    }
+}
+
+impl Drop for LocalServers {
+    fn drop(&mut self) {
+        self.stop_all();
+    }
+}
+
+impl Yul {
+    /// Server des Yul-Modells bei Bedarf starten (nur im Lokal-Modus mit Yul-Modell).
+    pub(super) fn ensure_local(&mut self, s: Server) {
+        if self.settings.ai_mode != AiMode::Local || !self.settings.local_managed() {
+            return;
+        }
+        let dir = PathBuf::from(self.settings.ai_local_dir.trim());
+        if !localai::is_installed(&dir) {
+            return;
+        }
+        if let Err(e) = self.local_servers.start(&dir, s) {
+            log::warn!("Lokales Modell: {e:#}");
+        }
+    }
+
+    /// Nach einem Wechsel des Schalters: außerhalb von „Lokal“ läuft kein Modell.
+    pub(super) fn after_ai_mode_change(&mut self) {
+        if self.settings.ai_mode != AiMode::Local {
+            self.local_servers.stop_all();
+        }
+    }
+
+    pub(super) fn open_local_setup(&mut self) {
+        self.overlay = Overlay::LocalAi(Box::new(SetupView { dir: default_dir(&self.data_dir).display().to_string(), run: None }));
+    }
+
+    pub(super) fn local_setup_ui(&mut self, ui: &mut egui::Ui) {
+        let Overlay::LocalAi(view) = &mut self.overlay else { return };
+        let mut start = false;
+        let mut finished = false;
+        let mut close = false;
+        ui.set_max_width(720.0);
+        ui.heading("Lokales KI-Modell einrichten");
+        ui.add_space(8.0);
+        ui.label(
+            "Yul lädt ein kleines Sprachmodell und den llama.cpp-Server herunter und startet ihn selbst, \
+             wenn der Schalter auf „Lokal“ steht. Seiteninhalte verlassen den Rechner dann nicht.",
+        );
+        ui.add_space(6.0);
+        for p in PARTS {
+            ui.label(RichText::new(format!("• {} – {}", p.name, mb(p.size))).small());
+        }
+        ui.label(
+            RichText::new(
+                "Zusammen ca. 2,7 GB. Im Betrieb braucht das Modell etwa 3–4 GB Arbeitsspeicher; \
+                 Antworten dauern auf der CPU einige Sekunden. Jede Datei wird vor der Nutzung gegen \
+                 ihre feste SHA-256-Prüfsumme geprüft.",
+            )
+            .small()
+            .weak(),
+        );
+        ui.add_space(10.0);
+
+        match &view.run {
+            None => {
+                ui.horizontal(|ui| {
+                    ui.label("Ordner");
+                    ui.add(egui::TextEdit::singleline(&mut view.dir).desired_width(460.0));
+                });
+                let dir = PathBuf::from(view.dir.trim());
+                let need = localai::space_needed(&dir);
+                let free = free_space(&dir);
+                let enough = free.is_none_or(|f| f > need + 500_000_000);
+                ui.label(
+                    RichText::new(match free {
+                        Some(f) => format!("Noch nötig: {} · frei auf dem Laufwerk: {}", mb(need), mb(f)),
+                        None => format!("Noch nötig: {}", mb(need)),
+                    })
+                    .small(),
+                );
+                if !enough {
+                    ui.colored_label(Color32::LIGHT_RED, "Zu wenig Platz – bitte einen Ordner auf einem anderen Laufwerk wählen (z. B. D:\\Yul-KI).");
+                }
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.add_enabled(enough && !view.dir.trim().is_empty(), egui::Button::new("Herunterladen und einrichten")).clicked() {
+                        start = true;
+                    }
+                    if ui.button("Abbrechen").clicked() {
+                        close = true;
+                    }
+                });
+            }
+            Some((progress, cancel)) => {
+                let p = progress.lock().map(|p| p.clone()).unwrap_or_default();
+                if let Some(e) = &p.error {
+                    ui.colored_label(Color32::LIGHT_RED, e);
+                    ui.horizontal(|ui| {
+                        if ui.button("Noch einmal versuchen").clicked() {
+                            start = true;
+                        }
+                        if ui.button("Schließen").clicked() {
+                            close = true;
+                        }
+                    });
+                } else if p.finished {
+                    ui.label(RichText::new("Fertig. Der Schalter steht auf „Lokal“ – Strg+J probiert es aus.").strong());
+                    if ui.button("Zurück zur Seite (Esc)").clicked() {
+                        close = true;
+                    }
+                    finished = true;
+                } else {
+                    ui.label(&p.step);
+                    let frac = if p.total > 0 { p.done as f32 / p.total as f32 } else { 0.0 };
+                    ui.add(egui::ProgressBar::new(frac).show_percentage().desired_width(460.0));
+                    ui.label(RichText::new(format!("{} von {}", mb(p.done), mb(p.total))).small().weak());
+                    ui.label(RichText::new("Das Fenster darf geschlossen werden – der Download läuft weiter.").small().weak());
+                    if ui.button("Download abbrechen").clicked() {
+                        cancel.store(true, Ordering::Relaxed);
+                    }
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+                }
+            }
+        }
+
+        if start {
+            let dir = PathBuf::from(view.dir.trim());
+            let progress = Arc::new(Mutex::new(Progress { step: "Startet …".into(), ..Progress::default() }));
+            let cancel = Arc::new(AtomicBool::new(false));
+            let (p2, c2, repaint) = (Arc::clone(&progress), Arc::clone(&cancel), self.egui_ctx.clone());
+            let spawned = std::thread::Builder::new().name("yul-localai".into()).spawn(move || {
+                let r = install(&dir, &p2, &c2);
+                if let Ok(mut p) = p2.lock() {
+                    match r {
+                        Ok(()) => p.finished = true,
+                        Err(e) => p.error = Some(format!("{e:#}")),
+                    }
+                }
+                repaint.request_repaint();
+            });
+            match spawned {
+                Ok(_) => view.run = Some((progress, cancel)),
+                Err(e) => log::error!("Download-Thread: {e}"),
+            }
+        }
+        if finished && !self.settings.local_managed() {
+            // Einstellungen übernehmen: Lokal-Modus mit dem Yul-Modell.
+            let Overlay::LocalAi(view) = &self.overlay else { return };
+            self.settings.ai_local_dir = view.dir.trim().to_owned();
+            self.settings.ai_local_url = localai::chat_url();
+            self.settings.ai_local_model.clear();
+            self.settings.ai_mode = AiMode::Local;
+            if let Err(e) = self.settings.save(&self.store) {
+                log::error!("Einstellungen speichern: {e:#}");
+            }
+            log::info!("Lokales Modell eingerichtet in {}", self.settings.ai_local_dir);
+        }
+        if close {
+            self.overlay = Overlay::None;
+        }
+    }
+}
+
+/// Herunterladen, prüfen, entpacken (blockierend, im eigenen Thread).
+fn install(dir: &Path, progress: &Mutex<Progress>, cancel: &AtomicBool) -> Result<()> {
+    std::fs::create_dir_all(dir).with_context(|| format!("{} anlegen", dir.display()))?;
+    let agent = yul_update::agent();
+    let total: u64 = PARTS.iter().map(|p| p.size).sum();
+    let mut done = 0u64;
+    let set = |step: &str, done: u64| {
+        if let Ok(mut p) = progress.lock() {
+            p.step = step.to_owned();
+            p.done = done;
+            p.total = total;
+            p.error = None;
+        }
+    };
+    for part in PARTS {
+        let dest = dir.join(part.file);
+        let ready = if part.unzip { localai::server_exe(dir).is_file() } else { false };
+        if !ready {
+            set(&format!("Lädt {} …", part.name), done);
+            let entry = yul_update::FileEntry {
+                path: part.file.to_owned(),
+                size: part.size,
+                sha256: part.sha256.to_owned(),
+                url: part.url.to_owned(),
+            };
+            let base = done;
+            let mut got = 0u64;
+            yul_update::download_cancellable(
+                &agent,
+                &entry,
+                &dest,
+                &mut |n| {
+                    got += n;
+                    set(&format!("Lädt {} …", part.name), base + got);
+                },
+                cancel,
+            )
+            .with_context(|| part.name.to_owned())?;
+            if part.unzip {
+                set("Entpackt den llama.cpp-Server …", base + part.size);
+                unzip(&dest, &dir.join("llama"))?;
+                let _ = std::fs::remove_file(&dest);
+            }
+        }
+        done += part.size;
+    }
+    set("Fertig", total);
+    anyhow::ensure!(localai::is_installed(dir), "Nach dem Download fehlen Dateien in {}", dir.display());
+    Ok(())
+}
+
+fn unzip(zip: &Path, to: &Path) -> Result<()> {
+    let file = std::fs::File::open(zip)?;
+    let mut archive = zip::ZipArchive::new(file).context("ZIP lesen")?;
+    std::fs::create_dir_all(to)?;
+    // `extract` prüft die Pfade (kein Schreiben außerhalb von `to`).
+    archive.extract(to).context("ZIP entpacken")?;
+    Ok(())
+}
+
+/// Vorschlag für den Ordner: im Profil, wenn dort genug Platz ist, sonst neben der exe.
+fn default_dir(data_dir: &Path) -> PathBuf {
+    let need = localai::total_size() + 1_000_000_000;
+    let profile = data_dir.join("ki");
+    if free_space(&profile).is_none_or(|f| f > need) {
+        return profile;
+    }
+    std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(|p| p.join("ki")))
+        .filter(|d| free_space(d).is_some_and(|f| f > need))
+        .unwrap_or(profile)
+}
+
+/// Freier Platz auf dem Laufwerk von `path` (Ordner muss nicht existieren).
+fn free_space(path: &Path) -> Option<u64> {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+        use windows::core::HSTRING;
+        let mut p = path.to_path_buf();
+        while !p.exists() {
+            p = p.parent()?.to_path_buf();
+        }
+        let mut free = 0u64;
+        // SAFETY: schreibt nur in `free`.
+        unsafe { GetDiskFreeSpaceExW(&HSTRING::from(p.as_os_str()), Some(&mut free), None, None) }.ok()?;
+        Some(free)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+fn mb(bytes: u64) -> String {
+    if bytes >= 1_000_000_000 {
+        format!("{:.1} GB", bytes as f64 / 1e9).replace('.', ",")
+    } else {
+        format!("{} MB", bytes / 1_000_000)
+    }
+}
+
+/// Windows-Job-Objekt: Prozesse darin enden mit Yul.
+#[cfg(windows)]
+struct Job(windows::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+impl Job {
+    fn new() -> Result<Self> {
+        use windows::Win32::System::JobObjects::{
+            CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+            JobObjectExtendedLimitInformation, SetInformationJobObject,
+        };
+        // SAFETY: Handle gehört danach dieser Struktur; Info-Struktur lebt bis zum Aufruf.
+        unsafe {
+            let h = CreateJobObjectW(None, None)?;
+            let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            SetInformationJobObject(
+                h,
+                JobObjectExtendedLimitInformation,
+                std::ptr::from_ref(&info).cast(),
+                size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            )?;
+            Ok(Self(h))
+        }
+    }
+
+    fn assign(&self, child: &Child) {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::System::JobObjects::AssignProcessToJobObject;
+        // SAFETY: beide Handles sind gültig, solange `child` und `self` leben.
+        if let Err(e) = unsafe { AssignProcessToJobObject(self.0, HANDLE(child.as_raw_handle())) } {
+            log::warn!("Server an Job-Objekt hängen: {e}");
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Job {
+    fn drop(&mut self) {
+        // SAFETY: eigenes Handle; schließt den Job und beendet damit die Server.
+        let _ = unsafe { windows::Win32::Foundation::CloseHandle(self.0) };
+    }
+}

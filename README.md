@@ -90,7 +90,7 @@ Yul hieß bis Dezember 2026 **Lenny**. Beim ersten Start übernimmt Yul ein alte
 - Debug-Panel: Hit-Rate (Navigationen aus dem Pool / alle), letzte Einblendzeit, Zahl vorgeladener Seiten, Sparmodus.
 - **Servo (Engine A)**: Yul meldet dem Servo-Prozess die vorgeladenen URLs (`pool`-Befehl); dessen `WebViewDelegate::request_navigation` lehnt Sprünge dorthin ab und meldet `use_prerender`. Vorgeladene Servo-Ansichten sind unsichtbare Kindfenster in richtiger Größe. Yuls Seite des Umschaltens dauert unter 1 ms; Servo zeichnet danach in seinem eigenen Prozess (nicht mitgemessen).
 
-### Phase 6: KI mit Schalter (in Arbeit)
+### Phase 6: KI mit Schalter
 Code: `crates/core/src/ai.rs` (Sperrliste, Lokal-Prüfung, Prompts, Antworten auswerten – getestet), `crates/app/src/app/ai.rs` (Anfragen, Overlay).
 - **Schalter** rechts in der Leiste (Klick: Aus → Lokal → Web) und in den Einstellungen. Anzeige: „KI aus“ durchgestrichen, „💻 KI lokal“ grün, „☁ KI Web“ blau. Standard: Aus – dann läuft kein KI-Code, kein Thread, keine Verbindung.
 - **Lokal**: OpenAI-kompatibler Endpunkt auf diesem Rechner (Standard Ollama `http://127.0.0.1:11434/v1`, LM Studio `:1234/v1`, llama.cpp-Server). Andere Adressen lehnt Yul im Lokal-Modus ab. Modell leer = das erste, das `/models` meldet.
@@ -104,7 +104,11 @@ Code: `crates/core/src/ai.rs` (Sperrliste, Lokal-Prüfung, Prompts, Antworten au
   - **Mit KI:** Ein Hintergrund-Thread berechnet Embeddings (`/embeddings`, Modell „Embedding-Modell“ oder das Chat-Modell) in Paketen zu 16, nur für Text, der sich geändert hat (Tabelle `snapshot_vec`, je Modell). Im Web-Modus erst nach dem bestätigten Hinweis, der das ausdrücklich nennt. 350 ms nach der letzten Eingabe wird die Anfrage eingebettet und mit dem Volltext gemischt (45 % Volltext, 55 % Ähnlichkeit; Embedding-Treffer zählen nur nahe am besten, weil echte Modelle auch Unpassendem 0,3–0,4 geben). Anzeige „mit KI-Suche“.
   - Debug-Panel: „Stapel-Suche (Embeddings)“ – wie viele Seiten Text und Embedding haben, oder der letzte Fehler (dann 10 min Pause).
   - Getestet mit dem Fake-Endpunkt: „was kostet coworking in hamburg“ findet die Coworking-Seite per Volltext; „coworkingspaces“ (kein Volltext-Treffer) findet sie über Embeddings, die Rezeptseite nicht.
-- Noch offen: Angebot, ein lokales Modell herunterzuladen und zu starten (Schritt 4).
+- **Lokales Modell von Yul** (`crates/core/src/localai.rs`, `crates/app/src/app/localai.rs`): Läuft im Lokal-Modus kein KI-Server, bietet das KI-Fenster „Lokales Modell einrichten (ca. 2,7 GB)“ an; ebenso Einstellungen → KI → „Lokales Modell herunterladen …“.
+  - Lädt den llama.cpp-Server (Build `b12950`, Windows-CPU, 26 MB ZIP), Qwen3-4B-Instruct-2507 Q4_K_M (2,5 GB) und nomic-embed-text v1.5 Q8 (146 MB) – auf feste Versionen gepinnt (GitHub-Release, Hugging-Face-Revision) und vor der Nutzung gegen SHA-256 geprüft. Abbrechbar, abgebrochene Dateien werden verworfen, fertige beim nächsten Versuch übersprungen.
+  - Ordner wählbar; Vorschlag `…\Yul\data\ki`, bei zu wenig Platz neben der exe. Yul zeigt den nötigen und den freien Platz und sperrt den Start, wenn es nicht reicht.
+  - Danach stellt Yul den Schalter auf „Lokal“ mit Endpunkt `http://127.0.0.1:39281/v1` und startet bei Bedarf zwei Server (Chat :39281, Embeddings :39282 mit `--embeddings`; llama.cpp kann beides nicht in einem Prozess), nur auf 127.0.0.1, ohne Konsolenfenster, an einem Windows-Job-Objekt (enden mit Yul, auch bei Absturz). Anfragen warten bis zu 2 min auf `/health` (Modell lädt). Schalter auf Aus/Web beendet die Server sofort. Protokolle: `chat-server.log`, `embed-server.log` im KI-Ordner.
+  - Getestet: Angebot erscheint, wenn kein Server erreichbar ist; Prüfsumme des llama.cpp-ZIPs und die Modell-Metadaten von Hugging Face stimmen. Der komplette Download und der Serverstart wurden noch nicht ausprobiert.
 
 ### Auto-Update
 SPEC: „Servo muss Yul selbst aktuell halten (Auto-Update ab Phase 4 Pflicht)“. Code: `crates/update` (Logik + Werkzeug `yul-release`), `crates/app/src/updater.rs`.

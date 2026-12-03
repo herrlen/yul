@@ -114,6 +114,7 @@ impl Yul {
         if todo.is_empty() {
             return;
         }
+        self.ensure_local(super::localai::Server::Embed);
         let (tx, rx) = channel();
         let repaint = self.egui_ctx.clone();
         let spawned = std::thread::Builder::new().name("yul-embed".into()).spawn(move || {

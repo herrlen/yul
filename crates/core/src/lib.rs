@@ -7,6 +7,7 @@
 pub use yul_compiler as compiler;
 pub mod ai;
 pub mod cookies;
+pub mod localai;
 pub mod omnibox;
 pub mod predict;
 pub mod profile;

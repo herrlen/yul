@@ -98,6 +98,7 @@ impl Yul {
             ),
         };
         log::info!("KI {kind:?} für {url} über {source}");
+        self.ensure_local(super::localai::Server::Chat);
         self.end_editing(false);
         self.overlay = Overlay::Ai(Box::new(AiPanel {
             kind,
@@ -192,6 +193,8 @@ impl Yul {
     pub(super) fn ai_ui(&mut self, ui: &mut egui::Ui) {
         let Overlay::Ai(panel) = &self.overlay else { return };
         let mut close = false;
+        let mut setup = false;
+        let offer_setup = self.settings.ai_mode == AiMode::Local && !self.settings.local_managed();
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.set_max_width(720.0);
             match &panel.kind {
@@ -239,6 +242,14 @@ impl Yul {
                 AiState::Failed(e) => {
                     ui.colored_label(Color32::LIGHT_RED, e);
                     ui.label(RichText::new(format!("Endpunkt: {}", panel.source)).small().weak());
+                    // Lokal ohne erreichbaren Server: anbieten, ein Modell einzurichten.
+                    if offer_setup {
+                        ui.add_space(8.0);
+                        ui.label("Kein KI-Programm auf diesem Rechner? Yul kann selbst ein kleines Modell einrichten.");
+                        if ui.button("Lokales Modell einrichten (ca. 2,7 GB) …").clicked() {
+                            setup = true;
+                        }
+                    }
                 }
             }
             ui.add_space(16.0);
@@ -246,7 +257,9 @@ impl Yul {
                 close = true;
             }
         });
-        if close {
+        if setup {
+            self.open_local_setup();
+        } else if close {
             self.overlay = Overlay::None;
         }
     }
@@ -305,13 +318,36 @@ pub(super) fn endpoint_for(s: &yul_core::Settings, background: bool) -> Option<E
     }
 }
 
-/// Modell für Embeddings: eigenes Embedding-Modell, sonst das Chat-Modell.
+/// Modell für Embeddings: eigenes Embedding-Modell, sonst das Chat-Modell. Beim Yul-Modell
+/// (llama.cpp) läuft dafür ein eigener Server.
 pub(super) fn embed_endpoint(s: &yul_core::Settings, background: bool) -> Option<Endpoint> {
     let mut ep = endpoint_for(s, background)?;
-    if !s.ai_embed_model.trim().is_empty() {
+    if s.ai_mode == AiMode::Local && s.local_managed() {
+        ep.base = yul_core::localai::embed_url();
+        ep.model.clear();
+    } else if !s.ai_embed_model.trim().is_empty() {
         ep.model = s.ai_embed_model.trim().to_owned();
     }
     Some(ep)
+}
+
+/// Beim Yul-Modell: warten, bis der Server das Modell geladen hat (`/health` = 200).
+fn wait_ready(ep: &Endpoint) -> Result<()> {
+    if !yul_core::localai::is_managed_url(&ep.base) {
+        return Ok(());
+    }
+    let health = format!("{}/health", ep.base.trim_end_matches('/').trim_end_matches("/v1"));
+    let agent = agent(Duration::from_secs(5));
+    let until = std::time::Instant::now() + Duration::from_secs(120);
+    loop {
+        if agent.get(&health).call().is_ok_and(|r| r.status().is_success()) {
+            return Ok(());
+        }
+        if std::time::Instant::now() > until {
+            bail!("Das lokale Modell startet nicht – Protokoll im KI-Ordner (chat-server.log/embed-server.log).");
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
 }
 
 fn agent(timeout: Duration) -> ureq::Agent {
@@ -347,6 +383,7 @@ fn resolve_model(agent: &ureq::Agent, ep: &Endpoint) -> Result<String> {
 /// Embeddings für `inputs` (blockierend). Gibt das benutzte Modell mit zurück – Vektoren
 /// verschiedener Modelle passen nicht zusammen.
 pub(super) fn embed(ep: &Endpoint, inputs: &[String]) -> Result<(String, Vec<Vec<f32>>)> {
+    wait_ready(ep)?;
     let agent = agent(Duration::from_secs(120));
     let model = resolve_model(&agent, ep)?;
     let body = serde_json::to_string(&ai::EmbedRequest { model: &model, input: inputs })?;
@@ -366,6 +403,7 @@ pub(super) fn embed(ep: &Endpoint, inputs: &[String]) -> Result<(String, Vec<Vec
 
 /// Anfrage an `/chat/completions` (blockierend, im KI-Thread).
 fn request(ep: &Endpoint, messages: &[Message]) -> Result<String> {
+    wait_ready(ep)?;
     let agent = agent(TIMEOUT);
     let model = resolve_model(&agent, ep)?;
     let body = serde_json::to_string(&ai::ChatRequest { model: &model, messages, temperature: 0.2, stream: false })?;

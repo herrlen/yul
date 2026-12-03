@@ -209,6 +209,17 @@ pub fn fetch_manifest(agent: &ureq::Agent, url: &str, public_key_b64: &str) -> R
 /// Eine Datei laden, Größe und Prüfsumme kontrollieren. Ist `dest` schon richtig da
 /// (abgebrochener früherer Versuch), wird nichts geladen.
 pub fn download(agent: &ureq::Agent, f: &FileEntry, dest: &Path, progress: &mut dyn FnMut(u64)) -> Result<()> {
+    download_cancellable(agent, f, dest, progress, &std::sync::atomic::AtomicBool::new(false))
+}
+
+/// Wie [`download`]; wird `cancel` gesetzt, bricht der Download ab (die Teildatei wird gelöscht).
+pub fn download_cancellable(
+    agent: &ureq::Agent,
+    f: &FileEntry,
+    dest: &Path,
+    progress: &mut dyn FnMut(u64),
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<()> {
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -224,6 +235,11 @@ pub fn download(agent: &ureq::Agent, f: &FileEntry, dest: &Path, progress: &mut 
     let mut n = 0u64;
     let mut buf = vec![0u8; 1 << 16];
     loop {
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            drop(out);
+            let _ = fs::remove_file(&tmp);
+            bail!("abgebrochen");
+        }
         let k = r.read(&mut buf).with_context(|| format!("{} laden", f.path))?;
         if k == 0 {
             break;

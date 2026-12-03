@@ -25,6 +25,7 @@ use crate::engine::{Capture, EngineEvent, Parent, Pool, Shared, ViewId, WebEngin
 // Vorlade-Pool (Phase 5).
 mod ai;
 mod index;
+mod localai;
 mod power;
 mod prerender;
 use ai::{AiKind, AiPanel};
@@ -69,6 +70,8 @@ enum Overlay {
     Ai(Box<AiPanel>),
     /// Einmaliger Hinweis vor dem ersten Senden im Web-Modus.
     AiConsent(AiKind),
+    /// Lokales Modell herunterladen und einrichten.
+    LocalAi(Box<localai::SetupView>),
 }
 
 /// Eine WebView und der Stapel-Eintrag, den sie zeigt.
@@ -243,6 +246,8 @@ pub struct Yul {
     ai_key_saved: bool,
     /// Suchindex des Stapels (Embeddings im Hintergrund).
     indexer: index::Indexer,
+    /// Server des von Yul heruntergeladenen Modells (nur im Lokal-Modus).
+    local_servers: localai::LocalServers,
 
     // Messwerte für das Debug-Panel.
     t0: Instant,
@@ -343,6 +348,7 @@ impl Yul {
             ai_key_input: String::new(),
             ai_key_saved: crate::keychain::ai_key().is_some(),
             indexer: index::Indexer::default(),
+            local_servers: localai::LocalServers::default(),
             omnibox: current_url.clone(),
             current_url,
             store,
@@ -1211,6 +1217,7 @@ impl Yul {
     }
 
     fn show_stack(&mut self) {
+        self.ensure_local(localai::Server::Embed);
         let semantic = self.semantic();
         self.overlay =
             Overlay::Stack(Box::new(Stack::new(&self.store, self.current, semantic, index::local_offset_min())));
@@ -1570,6 +1577,7 @@ impl Yul {
                 if let Err(e) = self.settings.save(&self.store) {
                     log::error!("Einstellungen speichern: {e:#}");
                 }
+                self.after_ai_mode_change();
                 if self.settings.ai_mode == AiMode::Off
                     && matches!(self.overlay, Overlay::Ai(_) | Overlay::AiConsent(_))
                 {
@@ -1687,6 +1695,7 @@ impl Yul {
             Overlay::Stack(_) => self.stack_ui(ui),
             Overlay::Ai(_) => self.ai_ui(ui),
             Overlay::AiConsent(_) => self.ai_consent_ui(ui),
+            Overlay::LocalAi(_) => self.local_setup_ui(ui),
         }
         if ui.input(|i| i.key_pressed(Key::Escape)) && !self.editing {
             self.overlay = Overlay::None;
@@ -1781,6 +1790,20 @@ impl Yul {
                             .desired_width(420.0)
                             .hint_text("leer = erstes verfügbare Modell, z. B. qwen3:4b"),
                     );
+                    ui.end_row();
+
+                    ui.label("");
+                    ui.horizontal(|ui| {
+                        if draft.local_managed() {
+                            ui.label(RichText::new(format!("Yul-Modell in {}", draft.ai_local_dir)).small().weak());
+                        } else if ui
+                            .button("Lokales Modell herunterladen …")
+                            .on_hover_text("Kein Ollama/LM Studio? Yul lädt llama.cpp und ein 4B-Modell (ca. 2,7 GB) und startet es selbst.")
+                            .clicked()
+                        {
+                            action = Some("local_setup");
+                        }
+                    });
                     ui.end_row();
 
                     ui.label("Web: Endpunkt");
@@ -1987,12 +2010,17 @@ impl Yul {
                         c.set_budget_kb(s.script_budget_kb);
                     }
                     self.settings = s;
+                    self.after_ai_mode_change();
                     self.pool_dirty = true;
                 }
             }
             Some("cancel") => {
                 self.ai_key_input.clear();
                 self.overlay = Overlay::None;
+            }
+            Some("local_setup") => {
+                self.ai_key_input.clear();
+                self.open_local_setup();
             }
             Some("delete_ai_key") => match crate::keychain::set_ai_key("") {
                 Ok(()) => self.ai_key_saved = false,

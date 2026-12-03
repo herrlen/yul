@@ -8,6 +8,8 @@ license.workspace = true
 yul-core = { path = "../core" }
 yul-update = { path = "../update" }
 ureq = "3"
+# Lokales Modell: llama.cpp-Server kommt als ZIP.
+zip = { version = "2", default-features = false, features = ["deflate"] }
 anyhow.workspace = true
 log.workspace = true
 env_logger = "0.11"
@@ -23,5 +25,5 @@ url.workspace = true
 [target.'cfg(windows)'.dependencies]
 # Gleiche Versionen wie in wry, damit die COM-Typen zusammenpassen.
 webview2-com = "0.39"
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_Security_Credentials", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_SystemInformation", "Win32_System_Power", "Networking_Connectivity", "Win32_System_Threading", "Win32_System_Time"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_Security_Credentials", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_SystemInformation", "Win32_System_Power", "Networking_Connectivity", "Win32_System_Threading", "Win32_System_Time", "Win32_System_JobObjects", "Win32_Storage_FileSystem"] }
 windows-core = "0.62"

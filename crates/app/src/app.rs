@@ -20,7 +20,11 @@ use lenny_core::snapshot::{self, LiveReason, MAX_LIVE, SnapshotFiles};
 use lenny_core::{HistoryEntry, Settings, Snapshot, Store, omnibox};
 use wry::WebContext;
 
-use crate::engine::{Capture, EngineEvent, Parent, Shared, ViewId, WebEngine};
+use crate::engine::{Capture, EngineEvent, Parent, Pool, Shared, ViewId, WebEngine};
+
+// Vorlade-Pool (Phase 5).
+mod prerender;
+use prerender::{Adopt, PoolStats, Prerender, Signals};
 use crate::keys::{self, Action};
 use crate::servo_host::ServoHost;
 use crate::stack::{self, Stack, StackAction};
@@ -71,6 +75,8 @@ struct Page {
     route: Route,
     /// Wann die Heuristik prüft, ob die Seite in Engine A funktioniert.
     health_at: Option<Instant>,
+    /// Unsichtbar vorgeladen (noch kein Stapel-Eintrag, zählt nicht im Verlauf).
+    prerender: Option<Prerender>,
 }
 
 /// Ergebnis der letzten Aufnahme der sichtbaren Seite.
@@ -204,6 +210,18 @@ pub struct Lenny {
     filter_cache: bool,
     filters_ready: Option<Duration>,
 
+    // Vorlade-Pool (Phase 5).
+    pool: Pool,
+    signals: Signals,
+    pool_dirty: bool,
+    pool_stats: PoolStats,
+    /// Lage der Seite (ohne Vorschlagsliste) – für unsichtbar vorgeladene Ansichten.
+    page_bounds: Option<[f32; 4]>,
+    /// Ansichten, die im nächsten Frame geschlossen werden.
+    close_later: Vec<ViewId>,
+    /// Gerade eingeblendete Vorladung (Buchführung folgt nach dem Sichtbarschalten).
+    adopt: Option<Adopt>,
+
     // Messwerte für das Debug-Panel.
     t0: Instant,
     frames: u64,
@@ -290,6 +308,13 @@ impl Lenny {
             filter_status: String::new(),
             filter_cache,
             filters_ready: None,
+            pool: Pool::default(),
+            signals: Signals::default(),
+            pool_dirty: false,
+            pool_stats: PoolStats::default(),
+            page_bounds: None,
+            close_later: Vec::new(),
+            adopt: None,
             omnibox: current_url.clone(),
             current_url,
             store,
@@ -382,7 +407,12 @@ impl Lenny {
     }
 
     fn shared(&self) -> Shared {
-        Shared { events: self.events_tx.clone(), repaint: self.egui_ctx.clone(), compiler: self.compiler.clone() }
+        Shared {
+            events: self.events_tx.clone(),
+            repaint: self.egui_ctx.clone(),
+            compiler: self.compiler.clone(),
+            pool: self.pool.clone(),
+        }
     }
 
     /// Legt eine weitere WebView in Engine `kind` an.
@@ -421,6 +451,7 @@ impl Lenny {
             live_checked: Instant::now(),
             route,
             health_at: None,
+            prerender: None,
         });
         id
     }
@@ -579,13 +610,18 @@ impl Lenny {
             let active = view == self.active;
             match ev {
                 EngineEvent::LoadStarted(url) => {
+                    let mut from = None;
                     if let Some(p) = self.page_mut(view) {
                         p.loading = true;
                         if is_web(&url) {
-                            p.url.clone_from(&url);
+                            from = Some(std::mem::replace(&mut p.url, url.clone()));
                         }
                     }
                     if active {
+                        // Link-Klick in der Seite: fürs Vorhersage-Modell und die Hit-Rate.
+                        if let Some(from) = from {
+                            self.note_navigation(&from, &url);
+                        }
                         self.loading = true;
                         self.nav_started.get_or_insert_with(Instant::now);
                         self.set_current_url(url);
@@ -625,6 +661,15 @@ impl Lenny {
                     c.set_page_stats(view, page);
                     c.add_session(&session);
                 }
+                EngineEvent::Hover(url) => self.on_hover(view, url),
+                EngineEvent::Links(links) => self.on_links(view, links),
+                EngineEvent::UsePrerender(url) if active => {
+                    if !self.use_prerender(&url) {
+                        // Vorladung inzwischen weg: ganz normal laden.
+                        self.with_engine(|e| e.navigate(&url));
+                    }
+                }
+                EngineEvent::UsePrerender(url) => log::debug!("Sprung einer Hintergrundseite ignoriert: {url}"),
             }
         }
     }
@@ -637,6 +682,10 @@ impl Lenny {
         let Some(p) = self.page_mut(view) else { return };
         p.loading = false;
         p.url.clone_from(&url);
+        // Vorgeladen und noch nicht gezeigt: zählt (noch) nicht als Besuch.
+        if p.prerender.is_some() {
+            return;
+        }
         // Engine A, nach Standardregel gewählt: kurz danach prüfen, ob die Seite dort läuft.
         if p.engine.kind == EngineKind::A && p.route == Route::Default {
             p.health_at = Some(Instant::now() + router::CHECK_AFTER);
@@ -664,6 +713,8 @@ impl Lenny {
         if is_web(&url) {
             let _ = self.settings.save_last_url(&self.store, &url);
             self.auto_capture_at = Some(Instant::now() + AUTO_CAPTURE_FIRST);
+            // Neue Seite: Kandidaten aus dem Verlaufsmodell vorladen.
+            self.pool_dirty = true;
         }
         // Wiederherstellen: Scroll-Position und Formulare zurückschreiben, dann überblenden.
         if let Some((v, script)) = self.pending_restore.take() {
@@ -958,6 +1009,8 @@ impl Lenny {
     /// `park = false` beim Engine-Wechsel: die bisherige WebView zeigt denselben Eintrag und
     /// wird geschlossen.
     fn load_in_next_view(&mut self, url: &str, kind: EngineKind, route: Route, removed: &[Cookie], park: bool) -> Option<ViewId> {
+        // Sonst fängt der Navigations-Handler diese Navigation als Sprung in den Pool ab.
+        self.unpool(url);
         let keep = if park {
             self.park_active()
         } else {
@@ -1020,6 +1073,10 @@ impl Lenny {
             self.with_engine(|e| e.navigate(url));
             return;
         }
+        // Vorgeladen? Dann nur noch einblenden.
+        if self.use_prerender(url) {
+            return;
+        }
         // Schon geparkt? Dann diesen Eintrag zurückholen statt einen zweiten anzulegen.
         if let Ok(Some(id)) = self.store.snapshot_by_url(url)
             && Some(id) != self.current
@@ -1028,7 +1085,8 @@ impl Lenny {
             return;
         }
         let (kind, route) = self.router.choose(url);
-        self.current_url = url.to_owned();
+        let from = std::mem::replace(&mut self.current_url, url.to_owned());
+        self.note_navigation(&from, url);
         self.omnibox = url.to_owned();
         self.go(Go { url: url.to_owned(), kind, route, entry: GoEntry::New, started: Instant::now() });
     }
@@ -1127,6 +1185,13 @@ impl Lenny {
     /// alte Snapshots altern lassen, hängende Aufnahmen abbrechen.
     fn snapshot_housekeeping(&mut self) {
         let now = Instant::now();
+        // Nach dem Einblenden einer Vorladung: erst wenn sie sichtbar ist, aufräumen.
+        if self.pool_stats.swap_started.is_none() {
+            for v in std::mem::take(&mut self.close_later) {
+                self.close_page(v);
+            }
+            self.finish_adopt();
+        }
         if let Some(at) = self.auto_capture_at
             && now >= at
             && matches!(self.overlay, Overlay::None)
@@ -1186,6 +1251,7 @@ impl Lenny {
         if self.last_expire.is_none_or(|t| t.elapsed() > Duration::from_secs(3600)) {
             self.expire_snapshots();
         }
+        self.expire_pool();
 
         if let Some(r) = &self.reveal {
             let done = r.ready_at.is_some_and(|t| now >= t) || r.started.elapsed() > REVEAL_DEADLINE;
@@ -1330,6 +1396,8 @@ impl Lenny {
             .store
             .suggest(&self.omnibox, MAX_SUGGESTIONS)
             .unwrap_or_default();
+        // Bester Vorschlag ist ein Live-Signal für die Vorhersage.
+        self.pool_dirty = true;
     }
 
     // ---------- UI ----------
@@ -1352,9 +1420,11 @@ impl Lenny {
                 });
                 if down {
                     self.selected = Some(self.selected.map_or(0, |s| (s + 1) % n));
+                    self.pool_dirty = true;
                 }
                 if up {
                     self.selected = Some(self.selected.map_or(n - 1, |s| (s + n - 1) % n));
+                    self.pool_dirty = true;
                 }
             }
 
@@ -1600,6 +1670,16 @@ impl Lenny {
                     ui.label(RichText::new("Drittanbieter-JavaScript pro Seite").weak());
                 });
                 ui.end_row();
+
+                ui.label("Vorladen");
+                ui.horizontal(|ui| {
+                    ui.add(egui::Slider::new(&mut draft.prerender_pool, 0..=lenny_core::predict::MAX_POOL));
+                    ui.label(
+                        RichText::new("Seiten, die wahrscheinlich als Nächstes kommen, unsichtbar vorladen (0 = aus)")
+                            .weak(),
+                    );
+                });
+                ui.end_row();
             });
 
             ui.add_space(16.0);
@@ -1715,6 +1795,7 @@ impl Lenny {
                         c.set_budget_kb(s.script_budget_kb);
                     }
                     self.settings = s;
+                    self.pool_dirty = true;
                 }
             }
             Some("cancel") => self.overlay = Overlay::None,
@@ -1744,6 +1825,8 @@ impl Lenny {
 
     /// Cookies und Website-Daten beider Engines und des Cookie-Master-Stores löschen.
     fn clear_web_data(&mut self) {
+        // Vorgeladene Seiten hätten sonst noch alte Sitzungen.
+        self.drop_pool();
         if let Err(e) = self.store.clear_cookies() {
             log::error!("Cookie-Master-Store leeren: {e:#}");
         }
@@ -1832,7 +1915,18 @@ impl Lenny {
                 &format!("{} Kompat-Einträge, {} gelernt", self.router.compat_len(), self.router.learned().len()),
                 "–",
             );
-            row(ui, "Prerender-Hit-Rate", "–", "> 30 % (Phase 5)");
+            let ps = &self.pool_stats;
+            let rate = ps.hit_rate().map_or("–".to_owned(), |r| format!("{r:.0} % ({}/{})", ps.hits, ps.navigations));
+            row(ui, "Prerender-Hit-Rate", &rate, "> 30 %");
+            let swap = ps.last_swap.map_or("–".to_owned(), |d| format!("{:.1} ms", d.as_secs_f64() * 1000.0));
+            row(ui, "Navigation aus Prerender-Pool (zuletzt)", &swap, "< 16 ms");
+            let pooled = self.pool.borrow().len();
+            row(
+                ui,
+                "Vorgeladen",
+                &format!("{pooled} von {} (gesamt {}, verfallen {})", self.pool_size(), ps.created, ps.expired),
+                "–",
+            );
             let c = self.compiler.borrow();
             let rate = c.session.third_party_block_rate().map_or("–".to_owned(), |r| format!("{r:.0} %"));
             row(ui, "Blockierte Drittanbieter-Requests (Sitzung)", &rate, "> 40 %");
@@ -1946,6 +2040,7 @@ impl Lenny {
             content.width() * z,
             content.height() * z,
         ];
+        self.page_bounds = Some([b[0], content.min.y * z, b[2], b[3]]);
         let set_bounds = visible && self.last_bounds != Some(b);
         let set_visible = visible != self.webview_visible;
         if set_bounds {
@@ -1963,6 +2058,14 @@ impl Lenny {
             if visible && !self.editing {
                 page.engine.focus();
             }
+        }
+        if set_visible
+            && visible
+            && let Some(t) = self.pool_stats.swap_started.take()
+        {
+            let took = t.elapsed();
+            self.pool_stats.last_swap = Some(took);
+            log::info!("Vorgeladene Seite sichtbar nach {} µs", took.as_micros());
         }
     }
 }
@@ -1985,6 +2088,7 @@ impl eframe::App for Lenny {
             self.run_action(a);
         }
         self.snapshot_housekeeping();
+        self.update_pool();
 
         // Klick in die Seite: das Fenster verliert den Fokus an die WebView → Bearbeitung beenden.
         // Nur auf den Wechsel reagieren – direkt nach Strg+L ist der Fokus noch unterwegs.
@@ -2065,6 +2169,10 @@ impl eframe::App for Lenny {
             ctx.request_repaint_after(Duration::from_millis(50));
         } else if let Some(at) = self.auto_capture_at {
             ctx.request_repaint_after(at.saturating_duration_since(Instant::now()));
+        }
+        // Vorladungen verfallen nach 30 s – auch ohne Eingaben.
+        if !self.pool.borrow().is_empty() {
+            ctx.request_repaint_after(Duration::from_secs(5));
         }
     }
 }

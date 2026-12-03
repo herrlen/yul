@@ -49,7 +49,50 @@ pub enum EngineEvent {
     /// Zahlen des Seiten-Compilers aus dem Servo-Prozess (dort wird gefiltert):
     /// Seite der Ansicht und Zuwachs der Sitzungssummen.
     FilterStats(Box<(compiler::PageStats, compiler::SessionStats)>),
+    /// Maus verharrt über einem Link (Live-Signal für die Vorhersage).
+    Hover(String),
+    /// Links im sichtbaren Bereich (Live-Signal).
+    Links(Vec<String>),
+    /// Die Seite wollte zu einer vorgeladenen URL – Navigation abgebrochen, Lenny schaltet um.
+    UsePrerender(String),
 }
+
+/// Vorgeladene Seiten: normalisierte URL → Ansicht, die sie zeigt. Der Navigations-Handler
+/// jeder WebView fängt Sprünge dorthin ab (siehe [`EngineEvent::UsePrerender`]).
+pub type Pool = Rc<RefCell<std::collections::HashMap<String, ViewId>>>;
+
+/// Live-Signale für die Vorhersage (Punkt 2): Maus > 150 ms über einem Link, sichtbare Links
+/// nach dem Laden und nach dem Scrollen. Nur Links, die im selben Fenster öffnen.
+const PREDICT_SCRIPT: &str = r#"
+(() => {
+  const link = (el) => {
+    const a = el && el.closest ? el.closest('a[href]') : null;
+    if (!a || a.hasAttribute('download') || (a.target && a.target !== '_self')) return null;
+    return /^https?:/.test(a.href) ? a.href : null;
+  };
+  let timer = null, current = null;
+  document.addEventListener('mouseover', (e) => {
+    const u = link(e.target);
+    if (u === current) return;
+    current = u;
+    clearTimeout(timer);
+    if (u) timer = setTimeout(() => window.ipc.postMessage('hover:' + u), 150);
+  }, true);
+  let st = null;
+  const report = () => {
+    const out = new Set(), h = innerHeight, w = innerWidth;
+    for (const a of document.links) {
+      if (out.size >= 100) break;
+      if (!/^https?:/.test(a.href) || (a.target && a.target !== '_self')) continue;
+      const r = a.getBoundingClientRect();
+      if (r.width > 0 && r.bottom > 0 && r.top < h && r.right > 0 && r.left < w) out.add(a.href.split('#')[0]);
+    }
+    window.ipc.postMessage('links:' + JSON.stringify([...out]));
+  };
+  addEventListener('load', () => setTimeout(report, 500));
+  addEventListener('scroll', () => { clearTimeout(st); st = setTimeout(report, 1000); }, { passive: true });
+})();
+"#;
 
 pub type Events = Sender<(ViewId, EngineEvent)>;
 
@@ -127,6 +170,7 @@ pub struct Shared {
     pub events: Events,
     pub repaint: egui::Context,
     pub compiler: Rc<RefCell<Compiler>>,
+    pub pool: Pool,
 }
 
 pub struct WebEngine {
@@ -146,7 +190,7 @@ enum Backend {
 }
 
 /// Init-Skripte, die jede Seite bekommt (in beiden Engines gleich).
-pub const PAGE_SCRIPTS: [&str; 4] = [SHORTCUT_SCRIPT, compiler::COSMETIC_JS, SNAPSHOT_JS, HEALTH_JS];
+pub const PAGE_SCRIPTS: [&str; 5] = [SHORTCUT_SCRIPT, compiler::COSMETIC_JS, SNAPSHOT_JS, HEALTH_JS, PREDICT_SCRIPT];
 
 /// Verarbeitet eine `window.ipc`-Nachricht einer Seite. `inject` spielt CSS zurück.
 fn handle_ipc(id: ViewId, body: &str, comp: &RefCell<Compiler>, ctx: &egui::Context, send: &dyn Fn(EngineEvent), inject: &dyn Fn(&str)) {
@@ -158,6 +202,20 @@ fn handle_ipc(id: ViewId, body: &str, comp: &RefCell<Compiler>, ctx: &egui::Cont
     if let Some(json) = body.strip_prefix("health:") {
         if json.len() < 4096 {
             send(EngineEvent::Health(json.to_owned()));
+        }
+        return;
+    }
+    if let Some(url) = body.strip_prefix("hover:") {
+        if url.len() < 2048 {
+            send(EngineEvent::Hover(url.to_owned()));
+        }
+        return;
+    }
+    if let Some(json) = body.strip_prefix("links:") {
+        if let Ok(mut links) = serde_json::from_str::<Vec<String>>(json) {
+            links.retain(|u| u.len() < 2048);
+            links.truncate(100);
+            send(EngineEvent::Links(links));
         }
         return;
     }
@@ -245,6 +303,19 @@ impl WebEngine {
         };
         let s = send.clone();
         let on_title = move |title: String| s(EngineEvent::Title(title));
+        // Sprung zu einer vorgeladenen Seite: abbrechen, Lenny blendet die fertige Seite ein.
+        // Die vorgeladene Ansicht selbst darf ihre URL natürlich laden.
+        let (s, pool) = (send.clone(), shared.pool.clone());
+        let on_navigate = move |url: String| -> bool {
+            let key = lenny_core::predict::normalize(&url);
+            match pool.try_borrow().ok().and_then(|p| p.get(&key).copied()) {
+                Some(v) if v != id => {
+                    s(EngineEvent::UsePrerender(url));
+                    false
+                }
+                _ => true,
+            }
+        };
         let s = send.clone();
         let on_new_window = move |url: String, _features| {
             s(EngineEvent::OpenUrl(url));
@@ -278,6 +349,7 @@ impl WebEngine {
             .with_on_page_load_handler(on_load)
             .with_document_title_changed_handler(on_title)
             .with_new_window_req_handler(on_new_window)
+            .with_navigation_handler(on_navigate)
             .with_ipc_handler(on_ipc)
             .with_devtools(cfg!(debug_assertions))
             .with_hotkeys_zoom(true)

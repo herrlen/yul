@@ -77,6 +77,15 @@ Der schnellste und einfachste Browser. Spezifikation: [SPEC.md](SPEC.md).
 | `Strg+E` (oder Klick auf A/B) | Engine wechseln (nur mit Engine A, sonst Hinweis) |
 | `Strg+J` | Platzhalter für Phase 6 |
 
+### Phase 5: Vorladen (in Arbeit)
+- **Vorhersage** (`crates/core/src/predict.rs`, immer lokal, kein LLM): Lenny lernt aus dem eigenen Verlauf, von welcher Domain es zu welcher Tageszeit (Nacht/Morgen/Mittag/Abend) wohin geht (Tabelle `transitions`; „Verlauf löschen“ leert sie mit). Dazu Live-Signale: Maus > 150 ms über einem Link (0,6), Link im sichtbaren Bereich (0,15), bester Omnibox-Vorschlag (0,6).
+  - Score = `1 − (1 − Modell) × (1 − Signal)`, vorgeladen ab 0,6. Abweichung von der SPEC („Modell × Signal“): sonst würde ein nie besuchter Link selbst bei langem Verharren nie vorgeladen.
+  - Nie vorgeladen: Nicht-http(s), Zugangsdaten in der URL, Aktionswörter in Pfad oder Query (`logout`, `delete`, `buy`, `checkout`, `confirm`, `cart`, `warenkorb`, `kasse` …).
+- **Pool**: bis zu 2 unsichtbare Ansichten (Einstellungen → „Vorladen“, 0–4), schon in der richtigen Größe. Ungenutzte verfallen nach 30 s. Vorgeladene Seiten zählen erst als Besuch, wenn sie gezeigt werden.
+- **Einblenden**: Ein Link-Klick (oder eine JS-Navigation) zu einer vorgeladenen URL wird im Navigations-Handler der Engine abgebrochen, Lenny blendet stattdessen die fertige Ansicht ein; ebenso die Omnibox. Die bisherige Seite wird dabei wie bei der Omnibox geparkt (eigener Stapel-Eintrag). Gemessen bis zum Sichtbarschalten: ca. 9 ms (Link-Klick und Omnibox, Ziel < 16 ms). Datenbank und Schließen der alten Ansicht folgen im nächsten Frame.
+- Debug-Panel: Hit-Rate (Navigationen aus dem Pool / alle), letzte Einblendzeit, Zahl vorgeladener Seiten.
+- Bisher nur in WebView2 (Engine B); Servo folgt.
+
 ## Bauen
 
 Es ist kein lokales Rust nötig. Gebaut wird im Docker-Container (Linux) mit Cross-Compile nach `x86_64-pc-windows-gnu`.
@@ -148,6 +157,11 @@ servo-host/            lenny-servo.exe: Servo-Einbettung (winit-Kindfenster, std
 
 ## Bekannte Einschränkungen
 
+- Vorladen:
+  - Nach einem Sprung in eine vorgeladene Seite führt „Zurück“ nicht zur vorigen Seite (die neue Ansicht hat keinen Verlauf); die vorige liegt im Stapel (`Strg+K`).
+  - Der Navigations-Handler kennt die HTTP-Methode nicht: ein Formular, das per POST genau an eine vorgeladene URL schickt, würde stattdessen die vorgeladene Seite zeigen.
+  - Ein Link-Sprung bleibt in der Engine der Seite; Links werden deshalb in derselben Engine vorgeladen, Omnibox-Ziele in der Engine, die der Router wählt.
+  - Vorgeladen wird der markierte (sonst der erste) Omnibox-Vorschlag. Enter auf eine selbst getippte Adresse trifft den Pool nur, wenn sie genau dieser Adresse entspricht.
 - Popups/`window.open` öffnen einen neuen Stapel-Eintrag (keine Tabs); Logins, die `window.opener` brauchen, können scheitern.
 - Snapshots:
   - Keine echte Überblendung: Die WebView ist ein natives Kindfenster über egui, daher wird hart vom Screenshot auf die Seite umgeschaltet.

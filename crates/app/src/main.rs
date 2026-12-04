@@ -2,6 +2,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+#[cfg(target_os = "macos")]
+mod compiler_mac;
 #[cfg(windows)]
 mod compiler_win;
 #[cfg(windows)]

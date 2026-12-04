@@ -1,6 +1,6 @@
 # Baut Yul für macOS (Apple Silicon + Intel, eine Universal-App) und legt
 # Yul-macOS.dmg als Vorabversion „mac-test“ in die Releases dieses Repos.
-# Nur Engine B (WKWebView); Servo, Filter und Snapshot-Bilder kommen später.
+# Nur Engine B (WKWebView) mit Filtern (WKContentRuleList); Servo und Snapshot-Bilder kommen später.
 # Läuft nur von Hand (gh workflow run mac.yml) oder bei Pushes auf den Zweig „mac“ –
 # macOS-Minuten zählen 10-fach.
 name: mac

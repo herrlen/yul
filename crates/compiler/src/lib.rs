@@ -12,6 +12,8 @@
 
 pub mod lists;
 pub mod party;
+#[cfg(feature = "webkit")]
+pub mod webkit;
 
 use std::collections::{HashMap, HashSet};
 

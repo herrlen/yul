@@ -227,4 +227,12 @@ fn wait_for_parent() {
             }
         }
     }
+    // Mac: kein Warte-Handle – nachsehen, bis der Prozess weg ist (höchstens 15 s).
+    #[cfg(not(windows))]
+    {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        while crate::private::pid_alive(pid) && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
 }

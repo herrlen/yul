@@ -339,6 +339,11 @@ impl Yul {
             }
             Err(e) => log::error!("Filterlisten-Ordner: {e:#}"),
         }
+        #[cfg(target_os = "macos")]
+        {
+            let ctx = cc.egui_ctx.clone();
+            crate::compiler_mac::init(data_dir.join("filters"), std::sync::Arc::new(move || ctx.request_repaint()));
+        }
 
         let snap_files = SnapshotFiles::new(web_dir.join("snapshots"))
             .map_err(|e| log::error!("Snapshot-Ordner: {e:#}"))
@@ -2634,6 +2639,8 @@ impl eframe::App for Yul {
         self.fit_window_to_monitor(&ctx);
         self.ensure_engine(frame);
         self.handle_filter_updates();
+        #[cfg(target_os = "macos")]
+        crate::compiler_mac::sync(&self.compiler.borrow());
         if let Some(h) = &self.servo {
             h.sync_compiler(&self.compiler.borrow(), &self.data_dir.join("filters"));
             h.sync_pool(&self.pool.borrow());

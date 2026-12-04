@@ -328,7 +328,16 @@ impl WebEngine {
         };
 
         let s = send.clone();
+        // Unter Windows meldet `compiler_win` neue Seiten schon bei NavigationStarting.
+        #[cfg(not(windows))]
+        let comp = shared.compiler.clone();
         let on_load = move |ev: PageLoadEvent, url: String| {
+            #[cfg(not(windows))]
+            if matches!(ev, PageLoadEvent::Started)
+                && let Ok(mut c) = comp.try_borrow_mut()
+            {
+                c.begin_page(id, &url);
+            }
             s(match ev {
                 PageLoadEvent::Started => EngineEvent::LoadStarted(url),
                 PageLoadEvent::Finished => EngineEvent::LoadFinished(url),
@@ -414,6 +423,8 @@ impl WebEngine {
         if let Err(e) = crate::compiler_win::install(&view, id, shared.compiler.clone()) {
             log::error!("Seiten-Compiler konnte nicht installiert werden: {e}");
         }
+        #[cfg(target_os = "macos")]
+        crate::compiler_mac::install(&view);
 
         Ok(Self {
             id,

@@ -87,7 +87,7 @@ impl ListStore {
         Ok(Self { dir })
     }
 
-    fn list_path(&self, id: &str) -> PathBuf {
+    pub(crate) fn list_path(&self, id: &str) -> PathBuf {
         self.dir.join(format!("{id}.txt"))
     }
     fn engine_path(&self) -> PathBuf {

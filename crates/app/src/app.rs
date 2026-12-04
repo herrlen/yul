@@ -39,6 +39,21 @@ use crate::updater::Updater;
 const BAR_HEIGHT: f32 = 40.0;
 const SUGGESTION_HEIGHT: f32 = 28.0;
 const MAX_SUGGESTIONS: usize = 6;
+/// Knöpfe mit gezeichnetem Symbol (Zurück, Vor, „+“, „☰“).
+const ICON_SIZE: f32 = 28.0;
+const MENU_WIDTH: f32 = 300.0;
+const MENU_ITEM_HEIGHT: f32 = 30.0;
+const MENU_ITEMS: usize = 4;
+const MENU_PADDING: f32 = 4.0;
+/// Farbe des Inkognito-Schilds.
+const PRIVATE_COLOR: Color32 = Color32::from_rgb(120, 80, 200);
+
+/// Eintrag im Menü „☰“.
+enum MenuPick {
+    NewPage,
+    Action(Action),
+    TogglePrivate,
+}
 
 /// Setting-Schlüssel: Eintrag, der zuletzt angezeigt wurde (für den Start).
 const K_CURRENT: &str = "current_snapshot";
@@ -102,6 +117,8 @@ struct Fresh {
 /// Was nach dem Auffrischen des Snapshots passieren soll.
 enum Then {
     Open(String),
+    /// Neue leere Seite („+“, Strg+T).
+    Blank,
     /// Aktuellen Eintrag in der anderen Engine neu laden (Strg+E oder Heuristik).
     Switch(EngineKind, Route),
 }
@@ -151,9 +168,21 @@ struct Reveal {
 }
 
 pub struct Yul {
+    /// Surf-Daten: Verlauf, Stapel, Cookies, Lernlisten. Im Inkognito-Modus nur im Arbeitsspeicher.
     store: Store,
+    /// Einstellungen – immer in der Profildatei (ohne Inkognito dieselbe Datei wie `store`).
+    profile: Store,
     settings: Settings,
+    /// Inkognito-Modus dieser Sitzung (Umschalten gilt erst ab dem nächsten Start).
+    private: bool,
     data_dir: PathBuf,
+    /// Website-Daten (WebView2, Servo, Snapshots): `data_dir`, im Inkognito-Modus ein
+    /// Ordner, der beim Beenden gelöscht wird (siehe [`crate::private`]).
+    web_dir: PathBuf,
+    /// Menü „☰“ ist aufgeklappt.
+    menu_open: bool,
+    /// Rechte Kante des Menüknopfs (dort richtet sich das Menü aus).
+    menu_anchor: f32,
     egui_ctx: egui::Context,
 
     // Reihenfolge wichtig: WebViews vor ihrem WebContext freigeben.
@@ -268,11 +297,31 @@ pub struct Yul {
 impl Yul {
     pub fn new(cc: &eframe::CreationContext<'_>, t0: Instant) -> Self {
         let data_dir = data_dir();
-        let store = Store::open(&yul_core::profile::db_file(&data_dir)).unwrap_or_else(|e| {
-            log::error!("Datenbank nicht verfügbar, nutze In-Memory: {e:#}");
-            Store::open_in_memory().expect("In-Memory-SQLite")
-        });
-        let settings = Settings::load(&store).unwrap_or_default();
+        let db = yul_core::profile::db_file(&data_dir);
+        let open_db = || {
+            Store::open(&db).unwrap_or_else(|e| {
+                log::error!("Datenbank nicht verfügbar, nutze In-Memory: {e:#}");
+                Store::open_in_memory().expect("In-Memory-SQLite")
+            })
+        };
+        let profile = open_db();
+        let mut settings = Settings::load(&profile).unwrap_or_default();
+        let private = settings.private_mode;
+        // Reste abgestürzter Inkognito-Sitzungen weg, egal in welchem Modus Yul jetzt startet.
+        crate::private::remove_stale(&data_dir);
+        let (store, web_dir) = if private {
+            // Gespeicherte Daten aus Sitzungen ohne Inkognito bleiben liegen, werden aber nicht
+            // benutzt – auch nicht die zuletzt geöffnete Seite.
+            settings.last_url.clear();
+            let dir = crate::private::session_dir(&data_dir);
+            if let Err(e) = std::fs::create_dir_all(&dir) {
+                log::error!("Inkognito-Ordner {} anlegen: {e}", dir.display());
+            }
+            log::info!("Inkognito: Surf-Daten nur bis zum Beenden ({})", dir.display());
+            (Store::open_in_memory().expect("In-Memory-SQLite"), dir)
+        } else {
+            (open_db(), data_dir.clone())
+        };
         setup_style(&cc.egui_ctx);
 
         let (events_tx, events_rx) = mpsc::channel();
@@ -291,7 +340,7 @@ impl Yul {
             Err(e) => log::error!("Filterlisten-Ordner: {e:#}"),
         }
 
-        let snap_files = SnapshotFiles::new(data_dir.join("snapshots"))
+        let snap_files = SnapshotFiles::new(web_dir.join("snapshots"))
             .map_err(|e| log::error!("Snapshot-Ordner: {e:#}"))
             .ok();
         // Beim Start den zuletzt angezeigten Eintrag zurückholen (mit Screenshot).
@@ -312,7 +361,7 @@ impl Yul {
 
         // Engine-Router: Engine A ist Servo (yul-servo.exe neben Yul) oder – per
         // Debug-Schalter – der WebView2-Platzhalter. Ohne beides geht alles an Engine B.
-        let stand_in = store.get_setting(K_STAND_IN).ok().flatten().as_deref() == Some("1");
+        let stand_in = profile.get_setting(K_STAND_IN).ok().flatten().as_deref() == Some("1");
         let servo_exe = crate::servo_host::find_exe();
         match &servo_exe {
             Some(p) => log::info!("Engine A: Servo ({})", p.display()),
@@ -354,8 +403,13 @@ impl Yul {
             omnibox: current_url.clone(),
             current_url,
             store,
+            profile,
             settings,
+            private,
             data_dir,
+            web_dir,
+            menu_open: false,
+            menu_anchor: 0.0,
             egui_ctx: cc.egui_ctx.clone(),
             pages: Vec::new(),
             web_context: None,
@@ -468,7 +522,7 @@ impl Yul {
             // zweiten Engine.
             EngineKind::A => self
                 .web_context_a
-                .get_or_insert_with(|| Box::new(WebContext::new(Some(self.data_dir.join("webview-a"))))),
+                .get_or_insert_with(|| Box::new(WebContext::new(Some(self.web_dir.join("webview-a"))))),
         };
         let id = self.next_view;
         let engine = WebEngine::new(id, kind, &parent, context, url, visible, &shared)?;
@@ -507,7 +561,7 @@ impl Yul {
         let host = ServoHost::spawn(
             &exe,
             hwnd,
-            &self.data_dir.join("servo"),
+            &self.web_dir.join("servo"),
             self.events_tx.clone(),
             self.egui_ctx.clone(),
             &scripts,
@@ -604,7 +658,7 @@ impl Yul {
             .and_then(|parent| {
                 parent.dark_title_bar();
                 self.parent = Some(parent);
-                self.web_context = Some(Box::new(WebContext::new(Some(self.data_dir.join("webview")))));
+                self.web_context = Some(Box::new(WebContext::new(Some(self.web_dir.join("webview")))));
                 // Mit Snapshot bleibt die WebView verdeckt, bis der Zustand zurückgeschrieben ist.
                 self.create_view(start.as_deref(), snap.is_none(), kind, route)
             });
@@ -919,6 +973,7 @@ impl Yul {
     fn run_then(&mut self, then: Then) {
         match then {
             Then::Open(url) => self.open_entry(&url),
+            Then::Blank => self.open_blank(),
             Then::Switch(kind, route) => {
                 let Some(id) = self.current else { return };
                 let url = self.active_page().map_or_else(|| self.current_url.clone(), |p| p.url.clone());
@@ -1155,6 +1210,45 @@ impl Yul {
         self.with_engine(WebEngine::focus);
     }
 
+    /// Neue leere Seite: die bisherige wandert in den Stapel (wie ein neuer Tab, aber ohne
+    /// Tab-Leiste – Punkt 4). Danach steht der Cursor in der Omnibox.
+    fn open_blank(&mut self) {
+        let already_blank = self.current.is_none() && self.active_page().is_none_or(|p| !is_web(&p.url));
+        if !self.engine_ready() || already_blank {
+            self.begin_editing();
+            return;
+        }
+        self.reveal = None;
+        self.pending_restore = None;
+        self.pending_go = None;
+        let old = self.active;
+        let keep = self.park_active();
+        match self.create_view(None, false, EngineKind::B, Route::Default) {
+            Ok(v) => {
+                self.activate(v);
+                if !keep {
+                    self.close_page(old);
+                }
+            }
+            Err(e) => {
+                log::error!("Neue Seite: {e:#}");
+                if let Some(p) = self.page_mut(old) {
+                    p.live = None;
+                }
+                return;
+            }
+        }
+        // Beim nächsten Start (ohne Inkognito) die leere Seite zeigen, nicht die geparkte.
+        self.current = None;
+        let _ = self.store.set_setting(K_CURRENT, "");
+        let _ = self.settings.save_last_url(&self.store, "");
+        self.current_url.clear();
+        self.title.clear();
+        self.loading = false;
+        self.begin_editing();
+        self.omnibox.clear();
+    }
+
     /// Eintrag aus dem Stapel zurückholen.
     fn restore_entry(&mut self, id: i64) {
         let t = Instant::now();
@@ -1350,6 +1444,7 @@ impl Yul {
 
     fn run_action(&mut self, action: Action) {
         log::debug!("action: {action:?}");
+        self.menu_open = false;
         match action {
             Action::FocusOmnibox => {
                 self.overlay = Overlay::None;
@@ -1386,6 +1481,11 @@ impl Yul {
                     self.hold_page = self.capturing.contains_key(&self.active);
                 }
             }
+            Action::NewPage => {
+                self.overlay = Overlay::None;
+                self.end_editing(true);
+                self.leave_then(Then::Blank);
+            }
             Action::SwitchEngine => self.switch_engine(),
             Action::Summarize => {
                 if matches!(self.overlay, Overlay::Ai(_) | Overlay::AiConsent(_)) {
@@ -1411,6 +1511,7 @@ impl Yul {
     }
 
     fn begin_editing(&mut self) {
+        self.menu_open = false;
         self.focus_shell();
         self.editing = true;
         self.select_all_pending = true;
@@ -1474,6 +1575,13 @@ impl Yul {
     fn bar_ui(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_centered(|ui| {
             ui.add_space(6.0);
+            if icon_button(ui, Icon::Back, false).on_hover_text("Zurück (Alt+←)").clicked() {
+                self.run_action(Action::Back);
+            }
+            if icon_button(ui, Icon::Forward, false).on_hover_text("Vor (Alt+→)").clicked() {
+                self.run_action(Action::Forward);
+            }
+            ui.add_space(2.0);
             if self.engine_badge(ui) {
                 self.switch_engine();
             }
@@ -1520,6 +1628,11 @@ impl Yul {
             if update_ready.is_some() {
                 right_width += 8.0 * char_w + spacing;
             }
+            // „+“ und „☰“, dazu das Inkognito-Schild.
+            right_width += 2.0 * (ICON_SIZE + spacing);
+            if self.private {
+                right_width += 8.0 * char_w + spacing;
+            }
             let edit = egui::TextEdit::singleline(&mut self.omnibox)
                 .id(self.omnibox_id)
                 .hint_text("Suchen oder Adresse eingeben")
@@ -1552,6 +1665,12 @@ impl Yul {
                 }
             }
 
+            if icon_button(ui, Icon::Plus, false)
+                .on_hover_text("Neue Seite (Strg+T) – die jetzige wandert in den Stapel")
+                .clicked()
+            {
+                self.run_action(Action::NewPage);
+            }
             if let Some(v) = &update_ready {
                 let label = RichText::new(" Update ").monospace().color(Color32::BLACK).background_color(Color32::from_rgb(80, 190, 120));
                 if ui
@@ -1583,7 +1702,7 @@ impl Yul {
                     AiMode::Local => AiMode::Web,
                     AiMode::Web => AiMode::Off,
                 };
-                if let Err(e) = self.settings.save(&self.store) {
+                if let Err(e) = self.settings.save(&self.profile) {
                     log::error!("Einstellungen speichern: {e:#}");
                 }
                 self.after_ai_mode_change();
@@ -1593,7 +1712,92 @@ impl Yul {
                     self.overlay = Overlay::None;
                 }
             }
+            if self.private {
+                let label = RichText::new(" privat ").monospace().color(Color32::WHITE).background_color(PRIVATE_COLOR);
+                ui.add(egui::Label::new(label).sense(egui::Sense::hover())).on_hover_text(
+                    "Inkognito: Verlauf, Stapel, Cookies und Logins werden beim Beenden gelöscht.\n\
+                     Abschalten im Menü ☰ oder in den Einstellungen.",
+                );
+            }
+            let menu = icon_button(ui, Icon::Menu, self.menu_open).on_hover_text("Menü");
+            if menu.clicked() {
+                self.menu_open = !self.menu_open;
+                if self.menu_open {
+                    self.end_editing(true);
+                    self.focus_shell();
+                }
+            }
+            self.menu_anchor = menu.rect.right();
         });
+    }
+
+    /// Aufgeklapptes Menü „☰“ unter der Leiste, rechtsbündig. Die Seite rückt dafür nach unten
+    /// (wie bei den Vorschlägen), weil sie als natives Fenster über egui liegt.
+    fn menu_ui(&mut self, ui: &mut egui::Ui) {
+        let mut pick = None;
+        let width = MENU_WIDTH.min(ui.available_width());
+        let left = (self.menu_anchor - width - 2.0 * MENU_PADDING - ui.min_rect().left()).max(0.0);
+        let frame = egui::Frame::NONE
+            .fill(ui.visuals().window_fill)
+            .stroke(ui.visuals().window_stroke)
+            .corner_radius(6.0)
+            .inner_margin(MENU_PADDING);
+        ui.horizontal(|ui| {
+            ui.add_space(left);
+            frame.show(ui, |ui| ui.vertical(|ui| {
+                ui.set_width(width);
+                let item = |ui: &mut egui::Ui, text: &str, key: &str| {
+                    let b = egui::Button::new(RichText::new(text).size(13.0))
+                        .shortcut_text(key)
+                        .frame(false)
+                        .min_size(egui::vec2(width, MENU_ITEM_HEIGHT));
+                    ui.add(b).clicked()
+                };
+                if item(ui, "Neue Seite", "Strg+T") {
+                    pick = Some(MenuPick::NewPage);
+                }
+                if item(ui, "Stapel", "Strg+K") {
+                    pick = Some(MenuPick::Action(Action::Stack));
+                }
+                if item(ui, "Einstellungen", "Strg+,") {
+                    pick = Some(MenuPick::Action(Action::Settings));
+                }
+                let private = if self.private {
+                    "Inkognito ausschalten (Neustart)"
+                } else {
+                    "Inkognito einschalten (Neustart)"
+                };
+                if item(ui, private, "") {
+                    pick = Some(MenuPick::TogglePrivate);
+                }
+            }));
+        });
+        if ui.input(|i| i.key_pressed(Key::Escape)) {
+            self.menu_open = false;
+        }
+        let Some(pick) = pick else { return };
+        self.menu_open = false;
+        match pick {
+            MenuPick::NewPage => self.run_action(Action::NewPage),
+            MenuPick::Action(a) => {
+                // Strg+, schaltet um – aus dem Menü soll es immer öffnen.
+                if !(a == Action::Settings && matches!(self.overlay, Overlay::Settings(_))) {
+                    self.run_action(a);
+                }
+            }
+            MenuPick::TogglePrivate => self.set_private_and_restart(!self.private, ui.ctx()),
+        }
+    }
+
+    /// Inkognito umschalten. Gilt ab dem Start, deshalb startet Yul gleich neu.
+    fn set_private_and_restart(&mut self, on: bool, ctx: &egui::Context) {
+        self.settings.private_mode = on;
+        if let Err(e) = self.settings.save(&self.profile) {
+            log::error!("Einstellungen speichern: {e:#}");
+            return;
+        }
+        self.restart_on_exit = true;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 
     /// Schild „A“/„B“ der sichtbaren Seite. Klick = Engine wechseln (wie Strg+E).
@@ -1737,6 +1941,20 @@ impl Yul {
             ui.add_space(12.0);
 
             egui::Grid::new("settings").num_columns(2).spacing([16.0, 10.0]).show(ui, |ui| {
+                ui.label("Inkognito");
+                ui.vertical(|ui| {
+                    ui.checkbox(&mut draft.private_mode, "Beim Beenden alles vergessen")
+                        .on_hover_text("Verlauf, Stapel, Cookies, Logins und Website-Daten leben nur bis zum Beenden.");
+                    let note = match (self.private, draft.private_mode) {
+                        (true, true) => "Aktiv: Verlauf, Stapel, Cookies und Logins werden beim Beenden gelöscht. \
+                                         Daten aus früheren Sitzungen ohne Inkognito bleiben unberührt.",
+                        (false, false) => "Aus: Verlauf, Stapel und Logins bleiben gespeichert.",
+                        _ => "Gilt ab dem Neustart – „Speichern“ startet Yul neu.",
+                    };
+                    ui.label(RichText::new(note).small().weak());
+                });
+                ui.end_row();
+
                 ui.label("Suchmaschine");
                 ui.add(
                     egui::TextEdit::singleline(&mut draft.search_template)
@@ -1755,7 +1973,11 @@ impl Yul {
                 ui.end_row();
 
                 ui.label("");
-                ui.checkbox(&mut draft.restore_last_page, "Beim Start die zuletzt angezeigte Seite zurückholen");
+                ui.add_enabled(
+                    !draft.private_mode,
+                    egui::Checkbox::new(&mut draft.restore_last_page, "Beim Start die zuletzt angezeigte Seite zurückholen"),
+                )
+                .on_disabled_hover_text("Im Inkognito-Modus merkt sich Yul keine Seite über das Beenden hinaus.");
                 ui.end_row();
 
                 {
@@ -1984,7 +2206,15 @@ impl Yul {
                     action = Some("clear_web");
                 }
             });
-            ui.label(RichText::new("Geparkte Seiten altern nach 7 Tagen automatisch in den Verlauf.").small().weak());
+            if self.private {
+                ui.label(
+                    RichText::new("Inkognito: Hier zählen nur die Daten dieser Sitzung, sie werden beim Beenden ohnehin gelöscht.")
+                        .small()
+                        .weak(),
+                );
+            } else {
+                ui.label(RichText::new("Geparkte Seiten altern nach 7 Tagen automatisch in den Verlauf.").small().weak());
+            }
             ui.label(
                 RichText::new(format!("Datenordner: {}", self.data_dir.display()))
                     .small()
@@ -2011,7 +2241,7 @@ impl Yul {
                             Err(e) => log::error!("API-Key speichern: {e:#}"),
                         }
                     }
-                    if let Err(e) = s.save(&self.store) {
+                    if let Err(e) = s.save(&self.profile) {
                         log::error!("Einstellungen speichern: {e:#}");
                     }
                     {
@@ -2019,9 +2249,15 @@ impl Yul {
                         c.enabled = s.compiler_enabled;
                         c.set_budget_kb(s.script_budget_kb);
                     }
+                    let restart = s.private_mode != self.private;
                     self.settings = s;
                     self.after_ai_mode_change();
                     self.pool_dirty = true;
+                    // Inkognito umgeschaltet: gilt ab dem Start.
+                    if restart {
+                        self.restart_on_exit = true;
+                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
                 }
             }
             Some("cancel") => {
@@ -2078,7 +2314,7 @@ impl Yul {
                 // (ein Servo-Prozess ohne Ansicht wird vorher beendet).
                 None if kind == EngineKind::A && self.web_context_a.is_none() => {
                     self.servo = None;
-                    for dir in [self.data_dir.join("webview-a"), self.data_dir.join("servo")] {
+                    for dir in [self.web_dir.join("webview-a"), self.web_dir.join("servo")] {
                         if dir.exists()
                             && let Err(e) = std::fs::remove_dir_all(&dir)
                         {
@@ -2239,7 +2475,7 @@ impl Yul {
         {
             self.stand_in = stand_in;
             self.router.set_a_available(stand_in || self.servo_exe.is_some());
-            let _ = self.store.set_setting(K_STAND_IN, if stand_in { "1" } else { "0" });
+            let _ = self.profile.set_setting(K_STAND_IN, if stand_in { "1" } else { "0" });
         }
         ui.add_space(12.0);
         ui.label(RichText::new(format!("Yul {}", env!("CARGO_PKG_VERSION"))).weak());
@@ -2355,10 +2591,34 @@ impl Yul {
             log::info!("Vorgeladene Seite sichtbar nach {} µs", took.as_micros());
         }
     }
+
+    /// Inkognito: alle Ansichten schließen, dann die Website-Daten dieser Sitzung löschen.
+    /// Die Datenbank liegt nur im Arbeitsspeicher und verschwindet mit dem Prozess.
+    fn end_private_session(&mut self) {
+        // Auf dem Mac gibt es kein eigenes WebView-Profil je Ordner: Daten dort löschen.
+        #[cfg(not(windows))]
+        if let Some(p) = self.active_page()
+            && let Err(e) = p.engine.clear_browsing_data()
+        {
+            log::warn!("Inkognito: Website-Daten löschen: {e:#}");
+        }
+        self.pool.borrow_mut().clear();
+        self.pages.clear();
+        self.servo = None;
+        self.web_context = None;
+        self.web_context_a = None;
+        self.snap_files = None;
+        if crate::private::remove(&self.web_dir, Duration::from_secs(3)) {
+            log::info!("Inkognito: Website-Daten dieser Sitzung gelöscht");
+        }
+    }
 }
 
 impl eframe::App for Yul {
     fn on_exit(&mut self) {
+        if self.private {
+            self.end_private_session();
+        }
         if self.restart_on_exit {
             crate::updater::restart();
         }
@@ -2398,6 +2658,10 @@ impl eframe::App for Yul {
             self.end_editing(true);
             ctx.memory_mut(|m| m.surrender_focus(self.omnibox_id));
         }
+        // Klick in die Seite (oder in ein anderes Fenster) klappt das Menü zu.
+        if self.window_focused && !focused {
+            self.menu_open = false;
+        }
         if focused != self.window_focused {
             self.shell_focus_since = focused.then(Instant::now);
             // Fenster aktiviert, ohne dass die Omnibox gemeint ist: Tastatur in die Seite, wie in
@@ -2422,6 +2686,8 @@ impl eframe::App for Yul {
         } else {
             0.0
         };
+        let item_gap = ui.spacing().item_spacing.y;
+        let menu_h = if self.menu_open { MENU_ITEMS as f32 * (MENU_ITEM_HEIGHT + item_gap) + 2.0 * MENU_PADDING + 12.0 } else { 0.0 };
 
         let content = egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(page_bg))
@@ -2434,6 +2700,10 @@ impl eframe::App for Yul {
                 if suggestions_h > 0.0 {
                     ui.add_space(4.0);
                     self.suggestions_ui(ui);
+                }
+                if menu_h > 0.0 {
+                    ui.add_space(4.0);
+                    self.menu_ui(ui);
                 }
                 if overlay {
                     egui::Frame::NONE.inner_margin(24.0).show(ui, |ui| self.overlay_ui(ui));
@@ -2454,7 +2724,7 @@ impl eframe::App for Yul {
             })
             .inner;
 
-        self.place_webview(&ctx, content, suggestions_h);
+        self.place_webview(&ctx, content, suggestions_h + menu_h);
 
         if self.omnibox_ready.is_none() && self.frames >= 1 {
             self.omnibox_ready = Some(self.t0.elapsed());
@@ -2513,6 +2783,47 @@ pub fn fmt_age(unix_secs: u64) -> String {
         3600..86_400 => format!("vor {} h", age / 3600),
         _ => format!("vor {} Tagen", age / 86_400),
     }
+}
+
+#[derive(Clone, Copy)]
+enum Icon {
+    Back,
+    Forward,
+    Plus,
+    Menu,
+}
+
+/// Knopf mit selbst gezeichnetem Symbol – unabhängig davon, welche Zeichen die Schrift kennt.
+fn icon_button(ui: &mut egui::Ui, icon: Icon, active: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ICON_SIZE, ICON_SIZE), egui::Sense::click());
+    let visuals = ui.style().interact_selectable(&resp, active);
+    if resp.hovered() || active {
+        ui.painter().rect_filled(rect, 4.0, visuals.weak_bg_fill);
+    }
+    let color = if resp.hovered() || active { visuals.fg_stroke.color } else { Color32::LIGHT_GRAY };
+    let stroke = egui::Stroke::new(1.6, color);
+    let c = rect.center();
+    let s = 6.0;
+    let p = ui.painter();
+    match icon {
+        Icon::Back | Icon::Forward => {
+            let d = if matches!(icon, Icon::Back) { -1.0 } else { 1.0 };
+            p.line_segment([c - egui::vec2(d * s, 0.0), c + egui::vec2(d * s, 0.0)], stroke);
+            let tip = c + egui::vec2(d * s, 0.0);
+            p.line_segment([tip, tip + egui::vec2(-d * 4.5, -4.5)], stroke);
+            p.line_segment([tip, tip + egui::vec2(-d * 4.5, 4.5)], stroke);
+        }
+        Icon::Plus => {
+            p.line_segment([c - egui::vec2(s, 0.0), c + egui::vec2(s, 0.0)], stroke);
+            p.line_segment([c - egui::vec2(0.0, s), c + egui::vec2(0.0, s)], stroke);
+        }
+        Icon::Menu => {
+            for dy in [-4.5, 0.0, 4.5] {
+                p.line_segment([c + egui::vec2(-s, dy), c + egui::vec2(s, dy)], stroke);
+            }
+        }
+    }
+    resp
 }
 
 /// KI-Schalter in der Leiste (Aus → Lokal → Web). `true` = angeklickt.

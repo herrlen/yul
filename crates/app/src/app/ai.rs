@@ -121,7 +121,7 @@ impl Yul {
     /// Hinweis zum Web-Modus bestätigt.
     pub(super) fn confirm_web_ai(&mut self, kind: AiKind) {
         self.settings.ai_web_confirmed = true;
-        if let Err(e) = self.settings.save(&self.store) {
+        if let Err(e) = self.settings.save(&self.profile) {
             log::error!("Einstellungen speichern: {e:#}");
         }
         self.start_ai(kind);

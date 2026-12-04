@@ -16,6 +16,8 @@ pub enum Action {
     Settings,
     /// Strg/Cmd+Shift+D – Debug-Panel.
     Debug,
+    /// Strg/Cmd+T, „+“ – neue leere Seite, die bisherige wandert in den Stapel.
+    NewPage,
     Back,
     Forward,
     Reload,
@@ -30,6 +32,7 @@ impl Action {
             "summarize" => Action::Summarize,
             "settings" => Action::Settings,
             "debug" => Action::Debug,
+            "newpage" => Action::NewPage,
             _ => return None,
         })
     }
@@ -43,6 +46,7 @@ const SHORTCUTS: &[(Modifiers, Key, Action)] = &[
     (Modifiers::COMMAND, Key::E, Action::SwitchEngine),
     (Modifiers::COMMAND, Key::J, Action::Summarize),
     (Modifiers::COMMAND, Key::Comma, Action::Settings),
+    (Modifiers::COMMAND, Key::T, Action::NewPage),
     (Modifiers::ALT, Key::ArrowLeft, Action::Back),
     (Modifiers::ALT, Key::ArrowRight, Action::Forward),
     (Modifiers::NONE, Key::F5, Action::Reload),

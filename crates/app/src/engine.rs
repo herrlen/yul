@@ -118,7 +118,7 @@ const SHORTCUT_SCRIPT: &str = r#"
     let a = null;
     if (mod && e.shiftKey && key === 'd') a = 'debug';
     else if (mod && !e.shiftKey && !e.altKey) {
-      a = ({ l: 'omnibox', k: 'stack', e: 'engine', j: 'summarize', ',': 'settings' })[key] || null;
+      a = ({ l: 'omnibox', k: 'stack', e: 'engine', j: 'summarize', ',': 'settings', t: 'newpage' })[key] || null;
     } else if (!mod && !e.altKey && e.key === 'F6') a = 'omnibox';
     if (a) {
       e.preventDefault();

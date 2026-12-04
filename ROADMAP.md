@@ -1,13 +1,15 @@
 # Yul – offene Aufgaben
 
-Stand: 3. Dezember 2026. Die Phasen 1–6 aus `SPEC.md` sind umgesetzt; hier steht, was danach kommt.
+Stand: 4. Dezember 2026. Die Phasen 1–6 aus `SPEC.md` sind umgesetzt; hier steht, was danach kommt.
 
 ## Wünsche aus dem Alltagstest
 
-- [ ] **Seitenleiste** mit Verlauf und besuchten Seiten, ein- und ausblendbar. Der Schalter muss in der Leiste gut erkennbar sein.
-- [ ] **Zurück / Vor** als Knöpfe links neben der Adressleiste (bisher nur Alt+←/→).
-- [ ] **„+“-Knopf** für eine neue Seite im Browser, wie ein neuer Tab.
-  - Offen: SPEC Punkt 4 sieht bewusst keine Tabs vor, sondern einen Stapel geparkter Seiten. Entweder legt „+“ eine neue leere Seite an, die alte wandert in den Stapel und die Seitenleiste zeigt alle offenen bzw. geparkten Seiten wie Tabs. Oder Yul bekommt echte Tabs.
+- [x] **Inkognito als Standard**: Yul merkt sich nichts über das Schließen hinaus (kein Verlauf, kein Stapel, keine Cookies/Logins, keine letzte Seite). In den Einstellungen und im Menü abschaltbar (Yul startet dann neu). Vorhandene Daten bleiben liegen und sind wieder da, wenn Inkognito aus ist. Technik: Surf-Datenbank im Arbeitsspeicher, Website-Daten in `privat-<pid>`, wird beim Beenden gelöscht (Reste nach Absturz beim nächsten Start).
+- [x] **Menü „☰“** rechts in der Leiste: Neue Seite, Stapel, Einstellungen, Inkognito an/aus.
+- [x] **Zurück / Vor** als Knöpfe links neben der Adressleiste.
+- [x] **„+“-Knopf** und Strg+T: neue leere Seite, die bisherige wandert in den Stapel (keine echten Tabs, passt zu SPEC Punkt 4).
+- [ ] Mac: Inkognito trennt die Website-Daten noch nicht vom normalen Profil (WKWebView kennt keinen Datenordner) – Yul löscht sie dort nur beim Beenden. Sauber wäre ein gemeinsamer nicht-persistenter `WKWebsiteDataStore`.
+- ~~Seitenleiste mit Verlauf~~ – gestrichen am 4. Dezember 2026, ersetzt durch Inkognito als Standard.
 
 ## Mac (siehe `.github/workflows/mac.yml`)
 

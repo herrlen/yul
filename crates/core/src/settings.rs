@@ -36,6 +36,9 @@ impl AiMode {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
+    /// Inkognito: Verlauf, Stapel, Cookies und Website-Daten leben nur bis zum Beenden.
+    /// Standard ist an; gilt ab dem nächsten Start.
+    pub private_mode: bool,
     /// Such-URL mit `{}`-Platzhalter.
     pub search_template: String,
     /// Startseite; leer = leere Seite (schnellster Start).
@@ -72,6 +75,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            private_mode: true,
             search_template: DEFAULT_SEARCH.to_owned(),
             homepage: String::new(),
             restore_last_page: true,
@@ -92,6 +96,7 @@ impl Default for Settings {
     }
 }
 
+const K_PRIVATE: &str = "private_mode";
 const K_SEARCH: &str = "search_template";
 const K_HOME: &str = "homepage";
 const K_RESTORE: &str = "restore_last_page";
@@ -119,6 +124,7 @@ impl Settings {
         let d = Self::default();
         let get = |k: &str| store.get_setting(k);
         Ok(Self {
+            private_mode: get(K_PRIVATE)?.map_or(d.private_mode, |v| v == "1"),
             search_template: get(K_SEARCH)?
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or(d.search_template),
@@ -144,11 +150,13 @@ impl Settings {
         })
     }
 
+    /// Speichert alles außer `last_url` – die schreibt [`Self::save_last_url`] in den Speicher
+    /// für Surf-Daten (im Inkognito-Modus nur im Arbeitsspeicher).
     pub fn save(&self, store: &Store) -> Result<()> {
+        store.set_setting(K_PRIVATE, if self.private_mode { "1" } else { "0" })?;
         store.set_setting(K_SEARCH, &self.search_template)?;
         store.set_setting(K_HOME, &self.homepage)?;
         store.set_setting(K_RESTORE, if self.restore_last_page { "1" } else { "0" })?;
-        store.set_setting(K_LAST_URL, &self.last_url)?;
         store.set_setting(K_AI, self.ai_mode.as_str())?;
         store.set_setting(K_COMPILER, if self.compiler_enabled { "1" } else { "0" })?;
         store.set_setting(K_BUDGET, &self.script_budget_kb.to_string())?;
@@ -195,7 +203,9 @@ mod tests {
         let mut s = Settings::load(&store)?;
         assert_eq!(s, Settings::default());
         assert_eq!(s.start_url(), None);
+        assert!(s.private_mode, "Inkognito ist Standard");
 
+        s.private_mode = false;
         s.homepage = "https://example.com/".into();
         s.ai_mode = AiMode::Local;
         s.compiler_enabled = false;
@@ -208,6 +218,18 @@ mod tests {
         let loaded = Settings::load(&store)?;
         assert_eq!(loaded, s);
         assert_eq!(loaded.start_url(), Some("https://example.com/"));
+        Ok(())
+    }
+
+    #[test]
+    fn save_leaves_last_url_to_browsing_store() -> Result<()> {
+        // Einstellungen und Surf-Daten können in verschiedenen Datenbanken liegen (Inkognito).
+        let (profile, browsing) = (Store::open_in_memory()?, Store::open_in_memory()?);
+        let mut s = Settings::load(&profile)?;
+        s.save_last_url(&browsing, "https://last.test/")?;
+        s.save(&profile)?;
+        assert_eq!(Settings::load(&profile)?.last_url, "");
+        assert_eq!(Settings::load(&browsing)?.last_url, "https://last.test/");
         Ok(())
     }
 

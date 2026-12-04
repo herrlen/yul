@@ -264,7 +264,7 @@ impl Yul {
             self.settings.ai_local_url = localai::chat_url();
             self.settings.ai_local_model.clear();
             self.settings.ai_mode = AiMode::Local;
-            if let Err(e) = self.settings.save(&self.store) {
+            if let Err(e) = self.settings.save(&self.profile) {
                 log::error!("Einstellungen speichern: {e:#}");
             }
             log::info!("Lokales Modell eingerichtet in {}", self.settings.ai_local_dir);

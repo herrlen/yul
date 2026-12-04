@@ -14,7 +14,7 @@ Stand: 4. Dezember 2026. Die Phasen 1–6 aus `SPEC.md` sind umgesetzt; hier ste
 ## Mac (siehe `.github/workflows/mac.yml`)
 
 - [x] M1: Yul.app (Universal, nur Engine B), DMG als Vorabversion `mac-test`, ab dem nächsten Release öffentlich
-- [ ] M2: Werbe- und Tracker-Filter (adblock → WKContentRuleList), Cookie-Banner – gebaut (`compiler_mac.rs`, `webkit.rs`), Test auf dem Mac steht aus. Grenzen: WebKit meldet keine Blockaden (Leiste zählt nur Kosmetik/Consent), kein Skript-Budget für Drittanbieter.
+- [x] M2: Werbe- und Tracker-Filter (adblock → WKContentRuleList), Cookie-Banner (`compiler_mac.rs`, `webkit.rs`, seit v0.1.3). Grenzen: WebKit meldet keine Blockaden (Leiste zählt nur Kosmetik/Consent), kein Skript-Budget für Drittanbieter.
 - [ ] M3: Bilder im Stapel, Schlüsselbund für API-Keys, Auto-Update für den Mac
 - [ ] M4: Servo auf dem Mac
 

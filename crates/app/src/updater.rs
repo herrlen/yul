@@ -1,6 +1,10 @@
 //! Auto-Update (Logik in `yul-update`): Yul prüft im Hintergrund, lädt geänderte Dateien
 //! und spielt sie beim nächsten Start ein – oder sofort über „Update“ in der Leiste.
 //!
+//! Mac: eigenes Manifest (`manifest-macos.json`) mit den Dateien von `Yul.app/Contents`;
+//! geladen wird in den Cache-Ordner, eingespielt beim Start in das Paket. Das geht nur,
+//! wenn Yul.app in einem beschreibbaren Ordner liegt (z. B. „Programme“).
+//!
 //! Umgebungsvariablen (zum Testen): `YUL_NO_UPDATE` schaltet ab, `YUL_UPDATE_URL` und
 //! `YUL_UPDATE_KEY` setzen Manifest-Adresse und öffentlichen Schlüssel,
 //! `YUL_UPDATE_DELAY` die Wartezeit nach dem Start (Sekunden).
@@ -52,29 +56,79 @@ pub struct Updater {
     state: Arc<Mutex<State>>,
 }
 
-fn exe_dir() -> Option<PathBuf> {
-    Some(std::env::current_exe().ok()?.parent()?.to_path_buf())
+/// Wo Yul liegt und wohin Updates vorab geladen werden.
+#[derive(Clone)]
+struct Place {
+    /// Wurzel der Pfade im Manifest: Windows der Ordner mit `yul.exe`, Mac `Yul.app/Contents`.
+    dir: PathBuf,
+    /// Bereitstellungsordner für geladene, noch nicht eingespielte Dateien.
+    staging: PathBuf,
+    manifest_url: &'static str,
+}
+
+/// `Err` = Auto-Update hier nicht möglich (Grund für die Anzeige).
+fn place() -> Result<Place, &'static str> {
+    let exe = std::env::current_exe().map_err(|_| "Programmordner unbekannt")?;
+    let exe_dir = exe.parent().ok_or("Programmordner unbekannt")?.to_path_buf();
+    #[cfg(windows)]
+    {
+        Ok(Place { staging: up::staging(&exe_dir), dir: exe_dir, manifest_url: up::MANIFEST_URL })
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // …/Yul.app/Contents/MacOS/yul – nur ein richtig installiertes Paket aktualisieren.
+        let contents = exe_dir.parent().ok_or("nicht als Yul.app gestartet")?.to_path_buf();
+        let is_app = contents.file_name().is_some_and(|n| n == "Contents")
+            && contents.parent().and_then(|a| a.extension()).is_some_and(|e| e == "app");
+        if !is_app {
+            return Err("nicht als Yul.app gestartet");
+        }
+        // Direkt aus dem DMG oder aus „Downloads“ gestartet: macOS führt Yul dann aus einer
+        // schreibgeschützten Kopie aus (App Translocation).
+        if contents.to_string_lossy().contains("/AppTranslocation/") || !writable(&contents) {
+            return Err("Yul.app erst in „Programme“ ziehen");
+        }
+        // Außerhalb des Pakets, damit seine Signatur bis zum Einspielen stimmt.
+        let staging = directories::ProjectDirs::from("", "", "Yul")
+            .ok_or("Cache-Ordner unbekannt")?
+            .cache_dir()
+            .join(up::STAGING_DIR);
+        Ok(Place { dir: contents, staging, manifest_url: up::MANIFEST_URL_MAC })
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = exe_dir;
+        Err("nur unter Windows und macOS")
+    }
+}
+
+/// Darf Yul in diesen Ordner schreiben? (Probedatei anlegen und gleich wieder löschen.)
+#[cfg(target_os = "macos")]
+fn writable(dir: &std::path::Path) -> bool {
+    let probe = dir.join(".yul-write-test");
+    let ok = std::fs::write(&probe, b"").is_ok();
+    let _ = std::fs::remove_file(&probe);
+    ok
 }
 
 impl Updater {
     pub fn start(repaint: egui::Context) -> Self {
-        let first = match (std::env::var_os("YUL_NO_UPDATE"), exe_dir()) {
-            // Die Releases enthalten nur Windows-Dateien – auf dem Mac nichts austauschen.
-            _ if !cfg!(windows) => Status::Off("nur unter Windows"),
+        let place = place();
+        let first = match (std::env::var_os("YUL_NO_UPDATE"), &place) {
             (Some(_), _) => Status::Off("YUL_NO_UPDATE"),
-            (_, None) => Status::Off("Programmordner unbekannt"),
-            (None, Some(dir)) => match up::pending(&dir) {
+            (_, Err(why)) => Status::Off(why),
+            (None, Ok(p)) => match up::pending_in(&p.staging) {
                 Some(r) => Status::Ready { version: r.version },
                 None => Status::Waiting,
             },
         };
         let run = matches!(first, Status::Waiting);
         let state = Arc::new(Mutex::new(State { status: first, checked: None }));
-        if run && let Some(dir) = exe_dir() {
+        if run && let Ok(p) = place {
             let shared = Arc::clone(&state);
             let spawned = std::thread::Builder::new()
                 .name("yul-update".into())
-                .spawn(move || worker(&dir, &shared, &repaint));
+                .spawn(move || worker(&p, &shared, &repaint));
             if let Err(e) = spawned {
                 log::warn!("Update-Prüfung: {e}");
             }
@@ -98,7 +152,7 @@ impl Updater {
     }
 }
 
-fn worker(dir: &std::path::Path, state: &Mutex<State>, repaint: &egui::Context) {
+fn worker(place: &Place, state: &Mutex<State>, repaint: &egui::Context) {
     let set = |s: Status| {
         if let Ok(mut st) = state.lock() {
             st.status = s;
@@ -110,12 +164,12 @@ fn worker(dir: &std::path::Path, state: &Mutex<State>, repaint: &egui::Context) 
         .and_then(|s| s.parse().ok())
         .map_or(FIRST_CHECK, Duration::from_secs);
     std::thread::sleep(delay);
-    let url = std::env::var("YUL_UPDATE_URL").unwrap_or_else(|_| up::MANIFEST_URL.to_owned());
+    let url = std::env::var("YUL_UPDATE_URL").unwrap_or_else(|_| place.manifest_url.to_owned());
     let key = std::env::var("YUL_UPDATE_KEY").unwrap_or_else(|_| up::PUBLIC_KEY.to_owned());
     let agent = up::agent();
     loop {
         set(Status::Checking);
-        let result = check_once(dir, &url, &key, &agent, &set);
+        let result = check_once(place, &url, &key, &agent, &set);
         if let Ok(mut st) = state.lock() {
             st.checked = Some(Instant::now());
         }
@@ -139,7 +193,7 @@ fn worker(dir: &std::path::Path, state: &Mutex<State>, repaint: &egui::Context) 
 }
 
 fn check_once(
-    dir: &std::path::Path,
+    place: &Place,
     url: &str,
     key: &str,
     agent: &ureq::Agent,
@@ -150,7 +204,7 @@ fn check_once(
         return Ok(Status::Current { latest: m.version });
     }
     let mut last_pct = u64::MAX;
-    let n = up::stage(&m, dir, agent, &mut |done, total| {
+    let n = up::stage_in(&m, &place.dir, &place.staging, agent, &mut |done, total| {
         let pct = done * 100 / total.max(1);
         if pct != last_pct {
             last_pct = pct;
@@ -169,14 +223,19 @@ fn check_once(
 /// und die neue Version gestartet; dieser Prozess soll sich sofort beenden.
 pub fn apply_pending() -> bool {
     wait_for_parent();
-    if !cfg!(windows) || std::env::var_os("YUL_NO_UPDATE").is_some() {
+    if std::env::var_os("YUL_NO_UPDATE").is_some() {
         return false;
     }
-    let (Some(dir), Ok(exe)) = (exe_dir(), std::env::current_exe()) else { return false };
-    up::cleanup(&dir);
-    match up::apply(&dir) {
+    let (Ok(p), Ok(exe)) = (place(), std::env::current_exe()) else { return false };
+    up::cleanup(&p.dir);
+    match up::apply_in(&p.dir, &p.staging) {
         Ok(Some(v)) => {
             log::info!("Update {v} eingespielt – starte neu");
+            // Unix: die alten Dateien gleich löschen (die laufende exe bleibt bis zum Ende
+            // nutzbar), damit das Paket beim Neustart genau dem Release entspricht.
+            if cfg!(unix) {
+                up::cleanup(&p.dir);
+            }
             spawn(&exe, false)
         }
         Ok(None) => false,

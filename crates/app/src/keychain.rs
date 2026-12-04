@@ -4,6 +4,13 @@
 //! Windows-Benutzer lesbar).
 //! - `Yul/cookie-master-key`: Schlüssel des Cookie-Master-Stores (beim ersten Start erzeugt).
 //! - `Yul/ai-web-key`: API-Key für den KI-Web-Modus (optional).
+//!
+//! macOS: Schlüsselbund „Anmeldung“, generisches Passwort Dienst „Yul“, Account
+//! `ai-web-key`. Weil Yul nur ad-hoc signiert ist, fragt macOS nach jedem Update einmal,
+//! ob Yul den Eintrag lesen darf („Immer erlauben“). Deshalb wird der Key erst gelesen,
+//! wenn die KI ihn braucht; [`has_ai_key`] prüft nur, ob es ihn gibt (ohne Rückfrage).
+//! Der Cookie-Master-Store braucht auf dem Mac noch keinen festen Schlüssel – er dient dem
+//! Wechsel zu Servo, und Servo gibt es dort noch nicht.
 
 use anyhow::Result;
 use yul_core::cookies::{CookieVault, KEY_LEN};
@@ -33,7 +40,7 @@ pub fn cookie_key() -> Result<[u8; KEY_LEN]> {
     }
     #[cfg(not(windows))]
     {
-        // TODO(macOS): Schlüsselbund. Bis dahin gilt der Schlüssel nur für diese Sitzung.
+        // Ohne Servo (Mac) gibt es keinen Engine-Wechsel – ein Sitzungsschlüssel genügt.
         Ok(CookieVault::generate_key())
     }
 }
@@ -51,8 +58,31 @@ pub fn ai_key() -> Option<String> {
             }
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        match mac::read(mac::AI_ACCOUNT) {
+            Ok(Some(b)) => String::from_utf8(b).ok().filter(|s| !s.is_empty()),
+            Ok(None) => None,
+            Err(e) => {
+                log::warn!("API-Key lesen: {e:#}");
+                None
+            }
+        }
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     None
+}
+
+/// Ist ein API-Key hinterlegt? Liest ihn auf dem Mac nicht (keine Rückfrage beim Start).
+pub fn has_ai_key() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        mac::exists(mac::AI_ACCOUNT)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        ai_key().is_some()
+    }
 }
 
 /// API-Key speichern; leer = löschen.
@@ -67,10 +97,57 @@ pub fn set_ai_key(key: &str) -> Result<()> {
             win::write(AI_KEY, key.as_bytes())
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        if key.is_empty() { mac::delete(mac::AI_ACCOUNT) } else { mac::write(mac::AI_ACCOUNT, key.as_bytes()) }
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = key;
         Ok(())
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod mac {
+    use anyhow::{Context, Result};
+    use security_framework::item::{ItemClass, ItemSearchOptions};
+    use security_framework::passwords::{delete_generic_password, get_generic_password, set_generic_password};
+
+    const SERVICE: &str = "Yul";
+    pub const AI_ACCOUNT: &str = "ai-web-key";
+    /// `errSecItemNotFound`
+    const NOT_FOUND: i32 = -25300;
+
+    pub fn read(account: &str) -> Result<Option<Vec<u8>>> {
+        match get_generic_password(SERVICE, account) {
+            Ok(b) => Ok(Some(b)),
+            Err(e) if e.code() == NOT_FOUND => Ok(None),
+            Err(e) => Err(e).context("Schlüsselbund lesen"),
+        }
+    }
+
+    /// Nur die Attribute abfragen – dafür fragt macOS nicht nach.
+    pub fn exists(account: &str) -> bool {
+        ItemSearchOptions::new()
+            .class(ItemClass::generic_password())
+            .service(SERVICE)
+            .account(account)
+            .load_attributes(true)
+            .search()
+            .is_ok_and(|r| !r.is_empty())
+    }
+
+    pub fn write(account: &str, secret: &[u8]) -> Result<()> {
+        set_generic_password(SERVICE, account, secret).context("Schlüsselbund schreiben")
+    }
+
+    pub fn delete(account: &str) -> Result<()> {
+        match delete_generic_password(SERVICE, account) {
+            Ok(()) => Ok(()),
+            Err(e) if e.code() == NOT_FOUND => Ok(()),
+            Err(e) => Err(e).context("Schlüsselbund löschen"),
+        }
     }
 }
 

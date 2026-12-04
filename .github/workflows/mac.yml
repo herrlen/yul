@@ -1,6 +1,8 @@
 # Baut Yul für macOS (Apple Silicon + Intel, eine Universal-App) und legt
 # Yul-macOS.dmg als Vorabversion „mac-test“ in die Releases dieses Repos.
-# Nur Engine B (WKWebView) mit Filtern (WKContentRuleList); Servo und Snapshot-Bilder kommen später.
+# Nur Engine B (WKWebView) mit Filtern (WKContentRuleList); Servo kommt später.
+# Dazu Yul-macOS-app.tar.gz (dieselbe Yul.app ungepackt): daraus baut release.ps1 das
+# Manifest für das Auto-Update auf dem Mac.
 # Läuft nur von Hand (gh workflow run mac.yml) oder bei Pushes auf den Zweig „mac“ –
 # macOS-Minuten zählen 10-fach.
 name: mac
@@ -57,6 +59,8 @@ jobs:
           # DMG mit Verknüpfung zu „Programme“ zum Hineinziehen.
           mkdir -p dist/dmg && cp -R "$APP" dist/dmg/ && ln -s /Applications dist/dmg/Programme
           hdiutil create -volname Yul -srcfolder dist/dmg -ov -format UDZO dist/Yul-macOS.dmg
+          # Ohne ._-Dateien und erweiterte Attribute – die Signatur steckt in der App selbst.
+          COPYFILE_DISABLE=1 tar --no-mac-metadata -czf dist/Yul-macOS-app.tar.gz -C dist Yul.app
 
       # Als Release „mac-test“ (Vorabversion) in diesem Repo statt als Actions-Artefakt:
       # Artefakte kommen immer als ZIP, das der Mac-Archivierer oft nicht öffnet.
@@ -65,6 +69,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release delete mac-test --yes --cleanup-tag || true
-          gh release create mac-test dist/Yul-macOS.dmg --prerelease --target "$GITHUB_SHA" \
+          gh release create mac-test dist/Yul-macOS.dmg dist/Yul-macOS-app.tar.gz --prerelease --target "$GITHUB_SHA" \
             --title "Yul für Mac (Testversion)" \
             --notes "Yul-macOS.dmg öffnen, Yul in „Programme“ ziehen, beim ersten Start Rechtsklick → Öffnen (nicht von Apple signiert). Stand: $GITHUB_SHA"

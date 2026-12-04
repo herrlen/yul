@@ -4,8 +4,10 @@
 //! yul-release keygen   <schlüsseldatei>           neuen Signaturschlüssel anlegen
 //! yul-release pubkey   <schlüsseldatei>           öffentlichen Schlüssel ausgeben
 //! yul-release manifest --dir D --version V --base-url U --key K --out O [--prev P] [--notes N]
-//!     schreibt O/manifest.json, O/manifest.json.sig und O/uploads.txt
+//!                      [--layout mac] [--name manifest-macos.json]
+//!     schreibt O/<name> (Standard manifest.json), O/<name>.sig und O/uploads.txt;
 //!     (je Zeile: lokale Datei <TAB> Asset-Name)
+//!     --layout mac: D ist Yul.app/Contents (Pfade relativ dazu)
 //! yul-release verify   <manifest.json> [<öffentlicher Schlüssel>]
 //! ```
 
@@ -95,10 +97,20 @@ fn manifest(f: &HashMap<String, String>) -> Result<()> {
         None => None,
     };
     let notes = f.get("notes").map_or("", String::as_str);
-    let (m, uploads) = up::build_manifest(dir, need("version")?, need("base-url")?, notes, prev.as_ref())?;
+    let layout = match f.get("layout").map(String::as_str) {
+        None | Some("windows") => up::Layout::Windows,
+        Some("mac") => up::Layout::MacApp,
+        Some(other) => bail!("--layout {other}: erlaubt sind windows und mac"),
+    };
+    let (m, uploads) =
+        up::build_manifest_for(dir, layout, need("version")?, need("base-url")?, notes, prev.as_ref())?;
     let bytes = serde_json::to_vec_pretty(&m)?;
     fs::create_dir_all(out)?;
-    let mpath = out.join("manifest.json");
+    let name = f.get("name").map_or("manifest.json", String::as_str);
+    if name.contains(['/', '\\']) || !name.ends_with(".json") {
+        bail!("--name {name}: nur ein Dateiname auf .json");
+    }
+    let mpath = out.join(name);
     fs::write(&mpath, &bytes)?;
     fs::write(sig_path(&mpath), up::sign(&bytes, &key))?;
     let list: String = uploads.iter().map(|u| format!("{}\t{}\n", u.local.display(), u.asset)).collect();

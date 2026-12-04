@@ -508,8 +508,10 @@ impl WebEngine {
         };
         #[cfg(windows)]
         crate::snapshot_win::capture(view, with_images, Box::new(done));
-        // Andere Systeme (macOS): vorerst nur der Seitenzustand, ohne Bilder.
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
+        crate::snapshot_mac::capture(view, with_images, Box::new(done));
+        // Andere Systeme: nur der Seitenzustand, ohne Bilder.
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
             let _ = with_images;
             let url = view.url().unwrap_or_default();

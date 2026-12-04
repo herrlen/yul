@@ -23,6 +23,9 @@ use sha2::{Digest, Sha256};
 
 /// Manifest des neuesten Releases (GitHub leitet `latest` auf das jüngste Release um).
 pub const MANIFEST_URL: &str = "https://github.com/herrlen/yul-releases/releases/latest/download/manifest.json";
+/// Manifest der Mac-Version (Pfade relativ zu `Yul.app/Contents`).
+pub const MANIFEST_URL_MAC: &str =
+    "https://github.com/herrlen/yul-releases/releases/latest/download/manifest-macos.json";
 /// Öffentlicher Schlüssel für Release-Signaturen (Base64). Der private liegt nur beim
 /// Herausgeber (siehe `release.ps1`).
 pub const PUBLIC_KEY: &str = "DRJFYBJxDn14O55XVKkhLnrKg+sOEKaylgfLj3DyRLc=";
@@ -275,10 +278,21 @@ pub fn staging(dir: &Path) -> PathBuf {
 /// Geänderte Dateien laden und als bereit markieren. Gibt die Zahl der Dateien zurück
 /// (0 = nichts zu tun). `progress(geladen, gesamt)` in Bytes.
 pub fn stage(m: &Manifest, dir: &Path, agent: &ureq::Agent, progress: &mut dyn FnMut(u64, u64)) -> Result<usize> {
+    stage_in(m, dir, &staging(dir), agent, progress)
+}
+
+/// Wie [`stage`], aber mit eigenem Bereitstellungsordner `root` (Mac: außerhalb von
+/// Yul.app, damit die Signatur des Pakets bis zum Einspielen stimmt).
+pub fn stage_in(
+    m: &Manifest,
+    dir: &Path,
+    root: &Path,
+    agent: &ureq::Agent,
+    progress: &mut dyn FnMut(u64, u64),
+) -> Result<usize> {
     let todo = changed_files(m, dir);
-    let root = staging(dir);
     // Ältere, nie eingespielte Stände wegräumen; dieselbe Version bleibt (Wiederaufnahme).
-    if let Ok(rd) = fs::read_dir(&root) {
+    if let Ok(rd) = fs::read_dir(root) {
         for e in rd.flatten() {
             if e.file_name().to_str() != Some(m.version.as_str()) {
                 let p = e.path();
@@ -307,9 +321,14 @@ pub fn stage(m: &Manifest, dir: &Path, agent: &ureq::Agent, progress: &mut dyn F
 
 /// Liegt ein vollständig geladenes Update bereit?
 pub fn pending(dir: &Path) -> Option<Ready> {
-    let text = fs::read(staging(dir).join(READY_FILE)).ok()?;
+    pending_in(&staging(dir))
+}
+
+/// Wie [`pending`] mit eigenem Bereitstellungsordner.
+pub fn pending_in(root: &Path) -> Option<Ready> {
+    let text = fs::read(root.join(READY_FILE)).ok()?;
     let r: Ready = serde_json::from_slice(&text).ok()?;
-    let base = staging(dir).join(&r.version);
+    let base = root.join(&r.version);
     (parse_version(&r.version).is_some()
         && r.files.iter().all(|p| safe_path(p) && base.join(p).is_file()))
     .then_some(r)
@@ -317,10 +336,15 @@ pub fn pending(dir: &Path) -> Option<Ready> {
 
 /// Bereitliegendes Update einspielen. `Ok(Some(version))` = eingespielt, Neustart nötig.
 pub fn apply(dir: &Path) -> Result<Option<String>> {
-    let Some(ready) = pending(dir) else {
+    apply_in(dir, &staging(dir))
+}
+
+/// Wie [`apply`] mit eigenem Bereitstellungsordner `root`.
+pub fn apply_in(dir: &Path, root: &Path) -> Result<Option<String>> {
+    let Some(ready) = pending_in(root) else {
         return Ok(None);
     };
-    let base = staging(dir).join(&ready.version);
+    let base = root.join(&ready.version);
     // (Ziel, Sicherung der alten Datei)
     let mut moved: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
     let result = (|| -> Result<()> {
@@ -337,8 +361,15 @@ pub fn apply(dir: &Path) -> Result<Option<String>> {
             } else {
                 None
             };
+            // Unix: Rechte der alten Datei übernehmen (vor allem „ausführbar“ für MacOS/yul).
+            #[cfg(unix)]
+            if let Some(b) = &backup
+                && let Ok(md) = fs::metadata(b)
+            {
+                fs::set_permissions(&src, md.permissions())?;
+            }
             moved.push((dst.clone(), backup));
-            fs::rename(&src, &dst).with_context(|| format!("{} einsetzen", dst.display()))?;
+            move_file(&src, &dst).with_context(|| format!("{} einsetzen", dst.display()))?;
         }
         Ok(())
     })();
@@ -354,11 +385,23 @@ pub fn apply(dir: &Path) -> Result<Option<String>> {
             }
         }
         // Verworfen – beim nächsten Prüfen wird neu geladen (nur Geändertes).
-        let _ = fs::remove_dir_all(staging(dir));
+        let _ = fs::remove_dir_all(root);
         return Err(e.context(format!("Update {} einspielen", ready.version)));
     }
-    let _ = fs::remove_dir_all(staging(dir));
+    let _ = fs::remove_dir_all(root);
     Ok(Some(ready.version))
+}
+
+/// Verschieben; liegt der Bereitstellungsordner auf einem anderen Laufwerk, kopieren.
+fn move_file(src: &Path, dst: &Path) -> Result<()> {
+    if fs::rename(src, dst).is_ok() {
+        return Ok(());
+    }
+    let tmp = with_suffix(dst, ".part");
+    fs::copy(src, &tmp)?;
+    fs::rename(&tmp, dst)?;
+    let _ = fs::remove_file(src);
+    Ok(())
 }
 
 /// Freier Name für die Sicherung einer alten Datei.
@@ -394,32 +437,61 @@ pub fn cleanup(dir: &Path) {
 
 // --- Release bauen (Werkzeug) ----------------------------------------------------------
 
-/// Gehört die Datei ins Release? Oben im Ordner alles außer Debug-Build und Hilfsordnern,
-/// darunter nur `servo/`.
-fn shipped(rel: &str) -> bool {
-    match rel.split_once('/') {
-        None => rel != "yul-debug.exe" && !rel.ends_with(OLD_SUFFIX) && !rel.ends_with(".part"),
-        Some((top, rest)) => top == "servo" && !rest.ends_with(OLD_SUFFIX) && !rest.ends_with(".part"),
+/// Aufbau des Programmordners, für den ein Manifest gebaut wird.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Layout {
+    /// Windows: Ordner mit `yul.exe` und `servo/`.
+    Windows,
+    /// Mac: `Yul.app/Contents` mit `MacOS/yul`, `Info.plist`, `_CodeSignature/` usw.
+    MacApp,
+}
+
+impl Layout {
+    /// Datei, ohne die das Manifest unvollständig wäre.
+    fn main_file(self) -> &'static str {
+        match self {
+            Layout::Windows => "yul.exe",
+            Layout::MacApp => "MacOS/yul",
+        }
     }
 }
 
-fn list_files(dir: &Path) -> Result<Vec<String>> {
-    fn walk(root: &Path, d: &Path, out: &mut Vec<String>) -> Result<()> {
+/// Reste eines Updates (Sicherungen, halbe Downloads).
+fn leftover(name: &str) -> bool {
+    name.ends_with(OLD_SUFFIX) || name.ends_with(".part")
+}
+
+/// Gehört die Datei ins Release? Windows: oben im Ordner alles außer Debug-Build und
+/// Hilfsordnern, darunter nur `servo/`. Mac: alles im Paket außer Update-Resten.
+fn shipped(rel: &str, layout: Layout) -> bool {
+    match (layout, rel.split_once('/')) {
+        (Layout::MacApp, _) => !leftover(rel),
+        (Layout::Windows, None) => rel != "yul-debug.exe" && !leftover(rel),
+        (Layout::Windows, Some((top, rest))) => top == "servo" && !leftover(rest),
+    }
+}
+
+fn list_files(dir: &Path, layout: Layout) -> Result<Vec<String>> {
+    fn walk(root: &Path, d: &Path, layout: Layout, out: &mut Vec<String>) -> Result<()> {
         for e in fs::read_dir(d)? {
             let p = e?.path();
             let rel = p.strip_prefix(root)?.to_string_lossy().replace('\\', "/");
             if p.is_dir() {
-                if rel == "servo" {
-                    walk(root, &p, out)?;
+                let descend = match layout {
+                    Layout::Windows => rel == "servo",
+                    Layout::MacApp => rel != STAGING_DIR,
+                };
+                if descend {
+                    walk(root, &p, layout, out)?;
                 }
-            } else if shipped(&rel) {
+            } else if shipped(&rel, layout) {
                 out.push(rel);
             }
         }
         Ok(())
     }
     let mut out = Vec::new();
-    walk(dir, dir, &mut out)?;
+    walk(dir, dir, layout, &mut out)?;
     out.sort();
     Ok(out)
 }
@@ -441,10 +513,22 @@ pub fn build_manifest(
     notes: &str,
     prev: Option<&Manifest>,
 ) -> Result<(Manifest, Vec<Upload>)> {
+    build_manifest_for(dir, Layout::Windows, version, base_url, notes, prev)
+}
+
+/// Wie [`build_manifest`] für einen bestimmten Aufbau (Windows-Ordner oder Mac-Paket).
+pub fn build_manifest_for(
+    dir: &Path,
+    layout: Layout,
+    version: &str,
+    base_url: &str,
+    notes: &str,
+    prev: Option<&Manifest>,
+) -> Result<(Manifest, Vec<Upload>)> {
     ensure!(parse_version(version).is_some(), "ungültige Version {version:?}");
     let mut files = Vec::new();
     let mut uploads = Vec::new();
-    for rel in list_files(dir)? {
+    for rel in list_files(dir, layout)? {
         let local = dir.join(&rel);
         let size = fs::metadata(&local)?.len();
         let sha256 = sha256_file(&local)?;
@@ -466,7 +550,8 @@ pub fn build_manifest(
         };
         files.push(FileEntry { path: rel, size, sha256, url });
     }
-    ensure!(files.iter().any(|f| f.path == "yul.exe"), "yul.exe fehlt in {}", dir.display());
+    let main = layout.main_file();
+    ensure!(files.iter().any(|f| f.path == main), "{main} fehlt in {}", dir.display());
     let m = Manifest { version: version.to_owned(), notes: notes.to_owned(), files };
     m.validate()?;
     Ok((m, uploads))
@@ -583,6 +668,57 @@ mod tests {
 
         cleanup(&d);
         assert!(!d.join("yul.exe.yul-old").exists());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn mac_manifest_lists_whole_bundle() {
+        let d = tmp("macapp");
+        for sub in ["MacOS", "_CodeSignature", "Resources", "update/0.9.0"] {
+            fs::create_dir_all(d.join(sub)).unwrap();
+        }
+        fs::write(d.join("MacOS/yul"), b"bin").unwrap();
+        fs::write(d.join("MacOS/yul.yul-old"), b"alt").unwrap();
+        fs::write(d.join("Info.plist"), b"plist").unwrap();
+        fs::write(d.join("_CodeSignature/CodeResources"), b"sig").unwrap();
+        fs::write(d.join("update/0.9.0/x"), b"x").unwrap();
+        let (m, up) = build_manifest_for(&d, Layout::MacApp, "0.2.0", "https://h/v0.2.0", "", None).unwrap();
+        let paths: Vec<_> = m.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, ["Info.plist", "MacOS/yul", "_CodeSignature/CodeResources"]);
+        assert_eq!(up.len(), 3);
+        assert!(build_manifest(&d, "0.2.0", "https://h/x", "", None).is_err(), "kein yul.exe");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn apply_from_separate_staging_keeps_permissions() {
+        let d = tmp("apply-in");
+        let root = tmp("apply-in-staging");
+        fs::create_dir_all(d.join("MacOS")).unwrap();
+        fs::write(d.join("MacOS/yul"), b"alt").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(d.join("MacOS/yul"), fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        fs::create_dir_all(root.join("0.2.0/MacOS")).unwrap();
+        fs::write(root.join("0.2.0/MacOS/yul"), b"neu").unwrap();
+        let ready = Ready { version: "0.2.0".into(), files: vec!["MacOS/yul".into()] };
+        fs::write(root.join(READY_FILE), serde_json::to_vec(&ready).unwrap()).unwrap();
+
+        assert!(pending(&d).is_none(), "nicht im Programmordner");
+        assert!(pending_in(&root).is_some());
+        assert_eq!(apply_in(&d, &root).unwrap().as_deref(), Some("0.2.0"));
+        assert_eq!(fs::read(d.join("MacOS/yul")).unwrap(), b"neu");
+        assert!(!root.exists(), "Bereitstellung aufgeräumt");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(d.join("MacOS/yul")).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o755, "bleibt ausführbar");
+        }
+        cleanup(&d);
+        assert!(!d.join("MacOS/yul.yul-old").exists());
         let _ = fs::remove_dir_all(&d);
     }
 

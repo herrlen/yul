@@ -402,7 +402,7 @@ impl Yul {
             updater: Updater::start(cc.egui_ctx.clone()),
             restart_on_exit: false,
             ai_key_input: String::new(),
-            ai_key_saved: crate::keychain::ai_key().is_some(),
+            ai_key_saved: crate::keychain::has_ai_key(),
             indexer: index::Indexer::default(),
             local_servers: localai::LocalServers::default(),
             omnibox: current_url.clone(),
@@ -2082,7 +2082,11 @@ impl Yul {
                         }
                     })
                     .response
-                    .on_hover_text("Liegt in der Windows-Anmeldeinformationsverwaltung, nicht in der Yul-Datenbank.");
+                    .on_hover_text(if cfg!(target_os = "macos") {
+                        "Liegt im Schlüsselbund (Dienst „Yul“), nicht in der Yul-Datenbank."
+                    } else {
+                        "Liegt in der Windows-Anmeldeinformationsverwaltung, nicht in der Yul-Datenbank."
+                    });
                     ui.end_row();
 
                     ui.label("Gesperrte Domains");
@@ -2188,8 +2192,9 @@ impl Yul {
             }
             ui.label(
                 RichText::new(format!(
-                    "Cookie-Master-Store: {} Cookies (verschlüsselt, Schlüssel in der Windows-Anmeldeinformationsverwaltung)",
-                    self.store.cookie_count().unwrap_or(0)
+                    "Cookie-Master-Store: {} Cookies (verschlüsselt, Schlüssel {})",
+                    self.store.cookie_count().unwrap_or(0),
+                    if cfg!(windows) { "in der Windows-Anmeldeinformationsverwaltung" } else { "nur für diese Sitzung" }
                 ))
                 .small()
                 .weak(),

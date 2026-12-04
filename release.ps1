@@ -92,6 +92,32 @@ gh release download mac-test --repo $srcRepo --pattern $dmgName --dir "$work\ass
 if ($LASTEXITCODE -or -not (Test-Path "$work\assets\$dmgName")) { Fail 'Mac-Version herunterladen fehlgeschlagen' }
 $assets += Join-Path "$work\assets" $dmgName
 Write-Host "${dmgName}: $([math]::Round((Get-Item "$work\assets\$dmgName").Length / 1MB)) MB"
+
+# Auto-Update auf dem Mac: dieselbe Yul.app ungepackt holen und ein eigenes Manifest
+# (manifest-macos.json, Pfade relativ zu Yul.app/Contents) bauen und signieren.
+$macDir = Join-Path $work 'mac'
+New-Item -ItemType Directory -Force $macDir, "$work\mac-manifest" | Out-Null
+gh release download mac-test --repo $srcRepo --pattern 'Yul-macOS-app.tar.gz' --dir $macDir --clobber
+if ($LASTEXITCODE) { Fail 'Mac-App (tar.gz) herunterladen fehlgeschlagen – mac.yml neu laufen lassen' }
+tar -xzf "$macDir\Yul-macOS-app.tar.gz" -C $macDir
+if ($LASTEXITCODE) { Fail 'Mac-App entpacken fehlgeschlagen' }
+$contents = Join-Path $macDir 'Yul.app\Contents'
+if ((Get-Content "$contents\Info.plist" -Raw) -notmatch "<string>$([regex]::Escape($version))</string>") {
+  Fail "Mac-App hat nicht Version $version"
+}
+$macPrev = @()
+gh release download --repo $repo --pattern 'manifest-macos.json*' --dir "$work\prev" *> $null
+if ($LASTEXITCODE -eq 0 -and (Test-Path "$work\prev\manifest-macos.json")) { $macPrev = @('--prev', "$work\prev\manifest-macos.json") }
+& $tool manifest --layout mac --name manifest-macos.json --dir $contents --version $version `
+  --base-url "https://github.com/$repo/releases/download/$tag" --key $key --out "$work\mac-manifest" --notes $Notes @macPrev
+if ($LASTEXITCODE) { Fail 'Mac-Manifest bauen fehlgeschlagen' }
+foreach ($line in Get-Content "$work\mac-manifest\uploads.txt") {
+  $local, $name = $line -split "`t"
+  $dest = Join-Path "$work\assets" $name
+  if (Test-Path $dest) { continue }   # gleicher Inhalt wie eine Windows-Datei
+  Copy-Item $local $dest
+  $assets += $dest
+}
 if ($DryRun) { Write-Host "Trockenlauf: $($assets.Count) Dateien + Manifest lägen in $work"; exit 0 }
 
 # 4) Als Entwurf anlegen, hochladen, erst dann veröffentlichen – sonst sähe Yul ein
@@ -112,9 +138,9 @@ Updates lädt Yul danach selbst.
 2. Yul in „Programme“ ziehen
 3. Yul starten. macOS meldet, dass Yul nicht auf Schadsoftware überprüft werden konnte (Yul ist noch nicht von Apple signiert): Meldung mit **Fertig** schließen, dann **Systemeinstellungen → Datenschutz & Sicherheit → Trotzdem öffnen**.
 
-Auf dem Mac gibt es bisher nur die System-Engine, noch keinen Werbefilter, keine Bilder im Stapel und kein Auto-Update – neue Versionen bitte selbst herunterladen.
+Auf dem Mac gibt es bisher nur die System-Engine (noch kein Servo). Updates lädt Yul ab Version 0.1.4 selbst, wenn es in „Programme“ liegt.
 
-Die übrigen Dateien dieses Releases sind für den Auto-Updater (Windows).
+Die übrigen Dateien dieses Releases sind für den Auto-Updater.
 "@
 $body = if ($Notes) { "$Notes`n`n$install" } else { $install }
 gh release create $tag --repo $repo --draft --title $title --notes $body
@@ -124,7 +150,8 @@ for ($i = 0; $i -lt $assets.Count; $i += 20) {
   gh release upload $tag --repo $repo --clobber @batch
   if ($LASTEXITCODE) { Fail "Hochladen fehlgeschlagen – Entwurf $tag bleibt bestehen, Skript erneut starten nach: gh release delete $tag --repo $repo" }
 }
-gh release upload $tag --repo $repo --clobber "$work\manifest.json" "$work\manifest.json.sig"
+gh release upload $tag --repo $repo --clobber "$work\manifest.json" "$work\manifest.json.sig" `
+  "$work\mac-manifest\manifest-macos.json" "$work\mac-manifest\manifest-macos.json.sig"
 if ($LASTEXITCODE) { Fail 'Manifest hochladen fehlgeschlagen' }
 gh release edit $tag --repo $repo --draft=false --latest
 if ($LASTEXITCODE) { Fail 'Veröffentlichen fehlgeschlagen' }

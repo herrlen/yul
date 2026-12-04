@@ -15,7 +15,7 @@ Stand: 4. Dezember 2026. Die Phasen 1–6 aus `SPEC.md` sind umgesetzt; hier ste
 
 - [x] M1: Yul.app (Universal, nur Engine B), DMG als Vorabversion `mac-test`, ab dem nächsten Release öffentlich
 - [x] M2: Werbe- und Tracker-Filter (adblock → WKContentRuleList), Cookie-Banner (`compiler_mac.rs`, `webkit.rs`, seit v0.1.3). Grenzen: WebKit meldet keine Blockaden (Leiste zählt nur Kosmetik/Consent), kein Skript-Budget für Drittanbieter.
-- [ ] M3: Bilder im Stapel, Schlüsselbund für API-Keys, Auto-Update für den Mac
+- [ ] M3: Bilder im Stapel, Schlüsselbund für API-Keys, Auto-Update für den Mac – gebaut (`snapshot_mac.rs`, `keychain.rs`, `updater.rs`, `manifest-macos.json` aus `release.ps1`), auf dem Mac noch ungetestet. Grenzen: Bilder verlustfrei (größer als unter Windows, höchstens 1600 px breit); nach jedem Update fragt macOS einmal nach dem Schlüsselbund-Zugriff (ad-hoc-Signatur); Auto-Update erst ab der Version nach 0.1.3 und nur, wenn Yul.app in „Programme“ liegt.
 - [ ] M4: Servo auf dem Mac
 
 ## Allgemein

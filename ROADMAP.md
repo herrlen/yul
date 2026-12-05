@@ -36,7 +36,7 @@ Stand: 4. Dezember 2026. Die Phasen 1–6 aus `SPEC.md` sind umgesetzt; hier ste
 - [ ] Servo regelmäßig neu bauen (Sicherheitskorrekturen kommen nur so in Yul).
 - [x] Seiten können keine Yul-Befehle mehr vortäuschen: Kürzel kommen unter Windows aus WebView2 (`AcceleratorKeyPressed`) bzw. aus dem Servo-Fenster, `key:`-Nachrichten aus Seiten werden ignoriert (Mac: nur bei wirklich gedrückten Tasten). Getestet: vorgetäuschte Kürzel in beiden Engines ignoriert, echtes Strg+K in Engine B. Echte Kürzel in Servo vom Nutzer geprüft (5. Dezember 2026).
 - [x] Pop-ups nur nach echtem Klick oder Tastendruck (WebView2 `IsUserInitiated`, Servo: echte Eingabe im Fenster < 1 s vorher). Getestet: ohne Klick in beiden Engines blockiert, mit Tastendruck in Engine B geöffnet. In Servo mit Klick vom Nutzer geprüft.
-- [x] Servo lehnt ungültige Zertifikate ab (badssl.com: abgelaufen, selbstsigniert, falscher Host). Offen: Servos Fehlerseite ist roh (Zertifikat als Text, englischer Knopf „Allow certificate temporarily“).
+- [x] Servo lehnt ungültige Zertifikate ab (badssl.com: abgelaufen, selbstsigniert, falscher Host). Eigene deutsche Fehlerseiten für Zertifikats- und Netzwerkfehler (`servo-host/resources`), „Trotzdem öffnen“ nur unter „Erweitert“.
 - [ ] Sicherungskopie des Update-Signaturschlüssels (`%USERPROFILE%\.yul-release`) – Aufgabe des Nutzers.
 
 ## Allgemein

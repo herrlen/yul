@@ -29,6 +29,7 @@ keyboard-types = { workspace = true }
 # Gleiche Log-Stufe wie servoshell, sonst wird halb Servo neu gebaut.
 log = { workspace = true, features = ["release_max_level_info"] }
 raw-window-handle = { workspace = true }
+embedder_traits = { workspace = true }
 rustls = { workspace = true, features = ["aws-lc-rs"] }
 serde_json = { workspace = true }
 time = { workspace = true }
@@ -42,7 +43,8 @@ servo = { workspace = true, default-features = false, features = [
     "testbinding",
     "default_web_features",
     "default_tooling",
-    "bundled",
+    # statt "bundled": ohne Servos eingebaute Ressourcen, die liefert src/resources.rs.
+    "bundled_freetype",
     "gamepad",
     "webgpu",
     "webgl",

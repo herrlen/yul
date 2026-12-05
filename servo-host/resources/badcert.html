@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>Verbindung nicht sicher</title>
+<style>
+  :root { color-scheme: light dark; --fg: #1d1d1f; --muted: #5f6368; --bg: #fff; --card: #f6f6f7; --warn: #b3261e; }
+  @media (prefers-color-scheme: dark) { :root { --fg: #e8e8ea; --muted: #a0a0a6; --bg: #1b1b1d; --card: #26262a; --warn: #f2b8b5; } }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.5 system-ui, "Segoe UI", sans-serif; }
+  main { max-width: 640px; margin: 12vh auto 0; padding: 0 24px; }
+  h1 { font-size: 26px; margin: 0 0 12px; color: var(--warn); }
+  p { margin: 0 0 12px; }
+  .host { font-weight: 600; word-break: break-all; }
+  .actions { margin: 24px 0; }
+  button { font: inherit; padding: 8px 18px; border-radius: 6px; border: 1px solid transparent; cursor: pointer; }
+  #leave { background: #1a73e8; color: #fff; }
+  details { margin-top: 28px; color: var(--muted); }
+  summary { cursor: pointer; }
+  #allow { margin-top: 12px; background: transparent; color: var(--warn); border-color: var(--warn); }
+  pre { white-space: pre-wrap; word-break: break-all; background: var(--card); padding: 8px 12px; border-radius: 6px; font-size: 13px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Diese Verbindung ist nicht sicher</h1>
+  <p>Das Zertifikat von <span class="host" id="host"></span> ist ungültig – zum Beispiel abgelaufen, selbst ausgestellt oder für eine andere Adresse gedacht.</p>
+  <p>Jemand könnte versuchen, sich als diese Seite auszugeben und Passwörter, Nachrichten oder Zahlungsdaten abzufangen. Yul hat die Seite deshalb nicht geladen.</p>
+  <div class="actions"><button id="leave">Zurück (empfohlen)</button></div>
+  <details>
+    <summary>Erweitert</summary>
+    <p>Technische Details:</p>
+    <pre id="reason"></pre>
+    <p>Nur fortfahren, wenn du genau weißt, warum das Zertifikat ungültig ist (z. B. ein Gerät in deinem eigenen Netz). Die Ausnahme gilt, bis Yul beendet wird.</p>
+    <button id="allow">Trotzdem öffnen (unsicher)</button>
+  </details>
+</main>
+<!-- Platzhalter füllt Servo ein; die Begründung kommt aus dem Netzwerk und wird nur als Text angezeigt. -->
+<textarea id="raw-reason" hidden readonly>${reason}</textarea>
+<textarea id="raw-bytes" hidden readonly>${bytes}</textarea>
+<script>
+  document.getElementById('host').textContent = location.host || location.href;
+  document.getElementById('reason').textContent = document.getElementById('raw-reason').value;
+  document.getElementById('leave').onclick = () => {
+    if (history.length > 1) history.back(); else location.href = 'about:blank';
+  };
+  const bytes = document.getElementById('raw-bytes').value;
+  const allow = document.getElementById('allow');
+  if (bytes.length) {
+    allow.onclick = () => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', 'chrome:allowcert');
+      xhr.onloadend = () => location.reload(true);
+      xhr.send("${secret}&" + bytes);
+    };
+  } else {
+    allow.style.display = 'none';
+  }
+</script>
+</body>
+</html>

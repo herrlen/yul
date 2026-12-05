@@ -40,6 +40,8 @@ mod keyutils;
 mod controls;
 // Niedrige Integritätsstufe für den ganzen Prozess.
 mod sandbox;
+// Deutsche Fehlerseiten statt Servos eingebauter.
+mod resources;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;

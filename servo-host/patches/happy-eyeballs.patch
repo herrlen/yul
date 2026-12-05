@@ -1,0 +1,62 @@
+diff --git a/components/net/connector.rs b/components/net/connector.rs
+index d13b910a3..014f2ffb1 100644
+--- a/components/net/connector.rs
++++ b/components/net/connector.rs
+@@ -50,10 +50,12 @@ pub struct ServoHttpConnector {
+ }
+ 
+ impl ServoHttpConnector {
+-    fn new() -> ServoHttpConnector {
++    pub(crate) fn new() -> ServoHttpConnector {
+         let mut inner = HyperHttpConnector::new();
+         inner.enforce_http(false);
+-        inner.set_happy_eyeballs_timeout(None);
++        // Yul: wie Chrome/Firefox nach 300 ms parallel die andere Adressfamilie versuchen,
++        // sonst kostet kaputtes IPv6 pro Verbindung die Hälfte des Verbindungs-Timeouts.
++        inner.set_happy_eyeballs_timeout(Some(Duration::from_millis(300)));
+         inner.set_connect_timeout(Some(Duration::from_secs(pref!(network_connection_timeout))));
+         ServoHttpConnector { inner }
+     }
+diff --git a/components/net/websocket_loader.rs b/components/net/websocket_loader.rs
+index 909c98f80..daeafe40d 100644
+--- a/components/net/websocket_loader.rs
++++ b/components/net/websocket_loader.rs
+@@ -28,7 +28,6 @@ use net_traits::{CookieSource, MessageData, WebSocketDomAction, WebSocketNetwork
+ use profile_traits::generic_callback::GenericCallback as ProfileGenericCallback;
+ use servo_base::generic_channel::CallbackSetter;
+ use servo_url::ServoUrl;
+-use tokio::net::TcpStream;
+ use tokio::select;
+ use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+ use tokio_rustls::TlsConnector;
+@@ -36,9 +35,10 @@ use tungstenite::error::{Error, ProtocolError, UrlError};
+ use tungstenite::handshake::client::Response;
+ use tungstenite::protocol::CloseFrame;
+ use tungstenite::{ClientRequestBuilder, Message};
++use tower::Service;
+ 
+ use crate::async_runtime::spawn_task;
+-use crate::connector::TlsConfig;
++use crate::connector::{ServoHttpConnector, TlsConfig};
+ use crate::cookie::ServoCookie;
+ use crate::hosts::replace_host;
+ use crate::http_loader::HttpState;
+@@ -338,8 +338,16 @@ pub(crate) async fn start_websocket(
+     // Race the entire connection attempt (including DNS, TCP and TLS) against
+     // cancellation, so a stalled handshake cannot retain the DOM callback.
+     let connection = async {
+-        let try_socket = TcpStream::connect((&*domain.to_string(), port)).await;
+-        let socket = try_socket.map_err(Error::Io)?;
++        // Yul: über denselben Connector wie HTTP (Happy Eyeballs, Verbindungs-Timeout) statt
++        // alle Adressen nacheinander ohne Timeout – sonst hängt kaputtes IPv6 ~20 s pro Adresse.
++        let uri: http::Uri = format!("http://{domain}:{port}")
++            .parse()
++            .map_err(|e: http::uri::InvalidUri| Error::Url(UrlError::UnableToConnect(e.to_string())))?;
++        let socket = ServoHttpConnector::new()
++            .call(uri)
++            .await
++            .map_err(|e| Error::Io(std::io::Error::other(e.to_string())))?
++            .into_inner();
+         let connector = TlsConnector::from(Arc::new(tls_config));
+ 
+         // TODO(pylbrecht): move request conversion to a separate function

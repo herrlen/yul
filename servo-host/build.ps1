@@ -30,6 +30,18 @@ if ($text -notmatch '"ports/yul-host"') {
   [IO.File]::WriteAllText($toml, $text)
 }
 
+# Yuls Änderungen an Servo selbst (servo-host\patches). Schon angewandte überspringen;
+# passt einer nach einem Servo-Update nicht mehr, bricht der Build ab – Patch anpassen.
+$ErrorActionPreference = 'Continue'  # git schreibt auf stderr
+foreach ($patch in Get-ChildItem (Join-Path $here 'patches') -Filter *.patch -ErrorAction SilentlyContinue) {
+  git -C $servo apply --check --reverse $patch.FullName 2>$null
+  if ($LASTEXITCODE -eq 0) { continue }
+  git -C $servo apply $patch.FullName
+  if ($LASTEXITCODE) { Write-Error "Patch $($patch.Name) passt nicht auf diesen Servo-Stand"; exit 1 }
+  Write-Host "Patch angewandt: $($patch.Name)"
+}
+$ErrorActionPreference = 'Stop'
+
 # 2) Bauen (mach setzt GStreamer-, LLVM- und MSVC-Umgebung).
 . D:\yul\servo-env.ps1
 # cargo schreibt auf stderr; PowerShell 5.1 würde das mit 'Stop' als Fehler werten.

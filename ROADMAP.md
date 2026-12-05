@@ -45,7 +45,8 @@ Stand: 4. Dezember 2026. Die Phasen 1–6 aus `SPEC.md` sind umgesetzt; hier ste
 ## Allgemein
 
 - [ ] Messziele aus SPEC §4 nachprüfen (Kaltstart < 400 ms, RAM < 120 MB, Prerender-Hit-Rate)
-- [ ] Servo: IPv6-Verbindungen, Kompat-Liste erweitern
+- [x] Servo und IPv6: Servo probierte die Adressen einer Seite strikt nacheinander (Happy Eyeballs abgeschaltet, 15 s Timeout geteilt durch die Zahl der Adressen; WebSockets ganz ohne Timeout). Bei kaputtem IPv6 also ~7,5 s Verzögerung pro Verbindung. Jetzt per Patch `servo-host/patches/happy-eyeballs.patch` (wendet `servo-host\build.ps1` an): nach 300 ms parallel IPv4, WebSockets über denselben Connector. Getestet: IPv6 wird weiter genutzt, wenn es geht (Wikipedia), WebSocket-Echo, Seiten. Kaputtes IPv6 selbst ließ sich hier ohne Adminrechte nicht nachstellen. Der frühere example.org-Fehler tritt nicht mehr auf.
+- [ ] Kompat-Liste erweitern
 - [ ] Lokale KI unter Windows einmal echt herunterladen und starten
 - [ ] Windows-ZIP auf einem fremden PC testen
 - [ ] Code-Signing (Windows: Trusted Signing, Mac: Apple-Entwicklerkonto), sobald Fremde Yul nutzen

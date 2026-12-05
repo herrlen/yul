@@ -284,6 +284,8 @@ mod tests {
         // Subdomains zählen mit, fremde Domains mit gleichem Ende nicht.
         assert_eq!(r.choose("https://www.netflix.com/browse").0, EngineKind::B);
         assert_eq!(r.choose("https://notnetflix.com/").0, EngineKind::A);
+        // Suchmaschinen laden in Engine B (dort gemessen ~0,5 s schneller fertig).
+        assert_eq!(r.choose("https://duckduckgo.com/?q=hilfe").0, EngineKind::B);
 
         r.learn(&store, "https://www.example.org/a", EngineKind::B).unwrap();
         assert_eq!(r.choose("https://shop.example.org/").1, Route::Learned);

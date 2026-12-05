@@ -561,8 +561,17 @@ impl Yul {
         let hwnd = parent.hwnd().ok_or_else(|| anyhow::anyhow!("kein Fenster-Handle"))?;
         // Dieselben Seiten-Skripte wie in WebView2, dazu das Consent-Ablehnen (dort über den
         // Compiler eingehängt).
-        let mut scripts = crate::engine::PAGE_SCRIPTS.to_vec();
-        scripts.push(compiler::CONSENT_JS);
+        // Servo führt Nutzerskripte im selben Dokument mehrfach aus (gemessen: 24× auf einer
+        // DuckDuckGo-Seite) – sonst kämen z. B. Tastenkürzel vielfach an. Daher je Skript ein
+        // Merker, der nur den ersten Lauf durchlässt (die Skripte sind IIFEs, der Block ändert
+        // ihre Bedeutung nicht).
+        let scripts: Vec<String> = crate::engine::PAGE_SCRIPTS
+            .iter()
+            .chain([&compiler::CONSENT_JS])
+            .enumerate()
+            .map(|(i, s)| format!("if (!window.__yulOnce{i}) {{ window.__yulOnce{i} = true;\n{s}\n}}"))
+            .collect();
+        let scripts: Vec<&str> = scripts.iter().map(String::as_str).collect();
         let host = ServoHost::spawn(
             &exe,
             hwnd,
@@ -805,6 +814,7 @@ impl Yul {
         self.loading = false;
         if let Some(t) = self.nav_started.take() {
             self.last_load = Some(t.elapsed());
+            log::info!("Seite fertig [{view}] nach {} ms (Yul, ab Start der Navigation): {url}", t.elapsed().as_millis());
         }
         self.set_current_url(url.clone());
         if is_web(&url) {
@@ -2240,6 +2250,10 @@ impl Yul {
                         s.search_template = yul_core::settings::DEFAULT_SEARCH.to_owned();
                     }
                     s.last_url.clone_from(&self.settings.last_url);
+                    // „app.example.de“ → „https://app.example.de/“, wie in der Omnibox.
+                    if let Some(yul_core::omnibox::Resolved::Url(u)) = yul_core::omnibox::resolve(&s.homepage) {
+                        s.homepage = u;
+                    }
                     // Neue Endpunkt-Adresse = neuer Empfänger: Hinweis erneut zeigen.
                     if s.ai_web_url.trim() != self.settings.ai_web_url.trim() {
                         s.ai_web_confirmed = false;

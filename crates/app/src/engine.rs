@@ -222,8 +222,35 @@ enum Backend {
     Servo(crate::servo_host::ServoView),
 }
 
+/// Ladezeiten der Seite (Navigation Timing, ms ab Navigationsbeginn der Engine) fürs Log:
+/// zeigt, ob Zeit in DNS, Verbindung, Server oder im Seitenaufbau steckt.
+const TIMING_SCRIPT: &str = r#"
+(() => {
+  if (window.top !== window) return;
+  addEventListener('load', () => setTimeout(() => {
+    const n = performance.getEntriesByType('navigation')[0];
+    if (!n) return;
+    const r = (x) => Math.round(x);
+    const fcp = performance.getEntriesByName('first-contentful-paint')[0];
+    window.ipc.postMessage('timing:' + JSON.stringify({
+      redirect: r(n.redirectEnd - n.redirectStart),
+      dns: r(n.domainLookupEnd - n.domainLookupStart),
+      connect: r(n.connectEnd - n.connectStart),
+      tls: n.secureConnectionStart > 0 ? r(n.connectEnd - n.secureConnectionStart) : 0,
+      ttfb: r(n.responseStart),
+      response: r(n.responseEnd),
+      fcp: fcp ? r(fcp.startTime) : null,
+      dcl: r(n.domContentLoadedEventEnd),
+      load: r(n.loadEventStart),
+      kb: r((n.transferSize || 0) / 1024),
+      proto: n.nextHopProtocol || '',    }));
+  }, 0));
+})();
+"#;
+
 /// Init-Skripte, die jede Seite bekommt (in beiden Engines gleich).
-pub const PAGE_SCRIPTS: [&str; 5] = [SHORTCUT_SCRIPT, compiler::COSMETIC_JS, SNAPSHOT_JS, HEALTH_JS, PREDICT_SCRIPT];
+pub const PAGE_SCRIPTS: [&str; 6] =
+    [SHORTCUT_SCRIPT, compiler::COSMETIC_JS, SNAPSHOT_JS, HEALTH_JS, PREDICT_SCRIPT, TIMING_SCRIPT];
 
 /// Verarbeitet eine `window.ipc`-Nachricht einer Seite. `inject` spielt CSS zurück.
 fn handle_ipc(id: ViewId, body: &str, comp: &RefCell<Compiler>, ctx: &egui::Context, send: &dyn Fn(EngineEvent), inject: &dyn Fn(&str)) {
@@ -235,6 +262,12 @@ fn handle_ipc(id: ViewId, body: &str, comp: &RefCell<Compiler>, ctx: &egui::Cont
     if let Some(json) = body.strip_prefix("health:") {
         if json.len() < 4096 {
             send(EngineEvent::Health(json.to_owned()));
+        }
+        return;
+    }
+    if let Some(json) = body.strip_prefix("timing:") {
+        if json.len() < 1024 {
+            log::info!("Ladezeiten [{id}] in ms: {json}");
         }
         return;
     }

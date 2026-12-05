@@ -18,6 +18,15 @@ Stand: 4. Dezember 2026. Die Phasen 1–6 aus `SPEC.md` sind umgesetzt; hier ste
 - [ ] M3: Bilder im Stapel, Schlüsselbund für API-Keys, Auto-Update für den Mac – gebaut (`snapshot_mac.rs`, `keychain.rs`, `updater.rs`, `manifest-macos.json` aus `release.ps1`), auf dem Mac noch ungetestet. Grenzen: Bilder verlustfrei (größer als unter Windows, höchstens 1600 px breit); nach jedem Update fragt macOS einmal nach dem Schlüsselbund-Zugriff (ad-hoc-Signatur); Auto-Update erst ab der Version nach 0.1.3 und nur, wenn Yul.app in „Programme“ liegt.
 - [ ] M4: Servo auf dem Mac
 
+## Ladezeit (gemessen am 5. Dezember 2026, DuckDuckGo-Suche)
+
+- [x] Zeitmessung im Log: `Ladezeiten` (DNS, Verbindung, Server, erster Inhalt, fertig) und `Seite fertig` je Seite, Zeitstempel in ms.
+- [x] Servo führte Yuls Seiten-Skripte im selben Dokument bis zu 24× aus (u. a. Tastenkürzel vielfach) – jetzt je Skript nur einmal.
+- [x] Suchmaschinen laden in Engine B: dort fertig nach 1,0–1,2 s, in Servo nach 1,6–1,9 s (erster Inhalt in beiden ~0,8 s). Servo-Prozessstart selbst nur ~0,2 s, Inkognito ohne messbaren Einfluss.
+- [x] Startseite ohne `https://` wird beim Speichern ergänzt.
+- [ ] Servo lädt Seiten nach dem ersten Inhalt langsamer fertig als WebView2 – Ursache in Servo offen.
+- Verworfen: Vorverbindung beim Tippen (DNS 0–18 ms, Verbindung + TLS ~70–90 ms, höchstens ~0,1 s Gewinn).
+
 ## Allgemein
 
 - [ ] Messziele aus SPEC §4 nachprüfen (Kaltstart < 400 ms, RAM < 120 MB, Prerender-Hit-Rate)

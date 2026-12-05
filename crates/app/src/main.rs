@@ -24,7 +24,9 @@ use std::time::Instant;
 
 fn main() -> eframe::Result {
     let t0 = Instant::now();
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("yul=info")).init();
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("yul=info"))
+        .format_timestamp_millis()
+        .init();
     // Bereitliegendes Update einspielen, bevor Fenster, Profil oder Servo benutzt werden.
     if updater::apply_pending() {
         return Ok(());

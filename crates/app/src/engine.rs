@@ -13,7 +13,9 @@ use std::time::Duration;
 use anyhow::{Context as _, Result};
 use wry::dpi::{LogicalPosition, LogicalSize};
 use wry::raw_window_handle::{HandleError, HasWindowHandle, RawWindowHandle, WindowHandle};
-use wry::{NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder};
+#[cfg(not(windows))]
+use wry::NewWindowResponse;
+use wry::{PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder};
 
 use yul_core::compiler::{self, Compiler};
 use yul_core::cookies::Cookie;
@@ -110,6 +112,7 @@ pub struct Capture {
 }
 
 /// Fängt Yul-Tastenkürzel ab, solange die Seite den Fokus hat, und meldet sie per IPC.
+#[cfg(not(windows))]
 const SHORTCUT_SCRIPT: &str = r#"
 (() => {
   window.addEventListener('keydown', (e) => {
@@ -248,15 +251,104 @@ const TIMING_SCRIPT: &str = r#"
 })();
 "#;
 
-/// Init-Skripte, die jede Seite bekommt (in beiden Engines gleich).
+/// Init-Skripte, die jede Seite bekommt (in beiden Engines gleich). Unter Windows erkennen
+/// die Engines die Tastenkürzel selbst – dort ohne Kürzel-Skript.
+#[cfg(not(windows))]
 pub const PAGE_SCRIPTS: [&str; 6] =
     [SHORTCUT_SCRIPT, compiler::COSMETIC_JS, SNAPSHOT_JS, HEALTH_JS, PREDICT_SCRIPT, TIMING_SCRIPT];
+#[cfg(windows)]
+pub const PAGE_SCRIPTS: [&str; 5] = [compiler::COSMETIC_JS, SNAPSHOT_JS, HEALTH_JS, PREDICT_SCRIPT, TIMING_SCRIPT];
+
+/// WebView2-Ereignisse, die eine Seite nicht vortäuschen kann:
+/// - Yul-Kürzel aus `AcceleratorKeyPressed` (kommt vom Browserprozess, nicht aus der Seite;
+///   die Seite bekommt die Taste nicht mehr zu sehen).
+/// - Pop-ups aus `NewWindowRequested`: öffnen im selben Fenster, aber nur nach einem echten
+///   Klick (`IsUserInitiated`) – sonst könnte jede Seite einen woandershin umleiten.
+#[cfg(windows)]
+fn events_win(view: &WebView, send: impl Fn(EngineEvent) + Clone + 'static) -> windows::core::Result<()> {
+    use webview2_com::{AcceleratorKeyPressedEventHandler, NewWindowRequestedEventHandler};
+    use windows::core::PWSTR;
+
+    let open = send.clone();
+    let popups = NewWindowRequestedEventHandler::create(Box::new(move |_, args| {
+        let Some(args) = args else { return Ok(()) };
+        let mut uri = PWSTR::null();
+        let mut user = windows::core::BOOL::default();
+        // SAFETY: Ausgabezeiger auf lokale Variablen; der String wird unten freigegeben.
+        let url = unsafe {
+            args.Uri(&mut uri)?;
+            args.IsUserInitiated(&mut user)?;
+            args.SetHandled(true)?;
+            let s = uri.to_string().unwrap_or_default();
+            windows::Win32::System::Com::CoTaskMemFree(Some(uri.0 as *const _));
+            s
+        };
+        if user.as_bool() {
+            open(EngineEvent::OpenUrl(url));
+        } else {
+            log::info!("Pop-up ohne Klick blockiert: {url:.200}");
+        }
+        Ok(())
+    }));
+    let mut token = 0i64;
+    // SAFETY: Handler wird von der WebView gehalten, solange sie lebt.
+    unsafe { view.webview().add_NewWindowRequested(&popups, &mut token)? };
+
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        COREWEBVIEW2_KEY_EVENT_KIND, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN,
+        COREWEBVIEW2_PHYSICAL_KEY_STATUS,
+    };
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
+    use wry::WebViewExtWindows;
+
+    let handler = AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+        let Some(args) = args else { return Ok(()) };
+        let mut kind = COREWEBVIEW2_KEY_EVENT_KIND::default();
+        let mut vk = 0u32;
+        let mut status = COREWEBVIEW2_PHYSICAL_KEY_STATUS::default();
+        // SAFETY: Ausgabezeiger auf lokale Variablen; `args` gilt für die Dauer des Aufrufs.
+        unsafe {
+            args.KeyEventKind(&mut kind)?;
+            args.VirtualKey(&mut vk)?;
+            args.PhysicalKeyStatus(&mut status)?;
+        }
+        if kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN && kind != COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN {
+            return Ok(());
+        }
+        // Zustand der Zusatztasten zum Zeitpunkt dieses Tastendrucks (wie im WebView2-Beispiel
+        // von Microsoft), nicht „jetzt“ – sonst gehen schnell getippte Kürzel verloren.
+        // SAFETY: reine Abfragen ohne Zeiger.
+        let held = |k: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY| unsafe { GetKeyState(i32::from(k.0)) } < 0;
+        let Some(action) = crate::keys::from_vk(vk, held(VK_CONTROL), held(VK_SHIFT), held(VK_MENU)) else {
+            return Ok(());
+        };
+        // SAFETY: wie oben.
+        unsafe { args.SetHandled(true)? };
+        // Gedrückt halten wiederholt die Taste – nur der erste Druck zählt.
+        if !status.WasKeyDown.as_bool() {
+            send(EngineEvent::Shortcut(action));
+        }
+        Ok(())
+    }));
+    // SAFETY: Handler wird vom Controller gehalten, solange die WebView lebt.
+    unsafe { view.controller().add_AcceleratorKeyPressed(&handler, &mut token) }
+}
 
 /// Verarbeitet eine `window.ipc`-Nachricht einer Seite. `inject` spielt CSS zurück.
 fn handle_ipc(id: ViewId, body: &str, comp: &RefCell<Compiler>, ctx: &egui::Context, send: &dyn Fn(EngineEvent), inject: &dyn Fn(&str)) {
     // Jede Seite kann IPC senden – nur bekannte Nachrichten annehmen, Eingaben begrenzen.
-    if let Some(action) = body.strip_prefix("key:").and_then(Action::from_ipc) {
-        send(EngineEvent::Shortcut(action));
+    // Tastenkürzel: unter Windows liefert sie die Engine selbst (siehe `keys`), eine
+    // `key:`-Nachricht kann also nur von der Seite stammen. Auf dem Mac nur, wenn die Tasten
+    // wirklich gedrückt sind.
+    if let Some(name) = body.strip_prefix("key:") {
+        #[cfg(target_os = "macos")]
+        if let Some(action) = Action::from_ipc(name)
+            && crate::keys::physically_pressed(action)
+        {
+            send(EngineEvent::Shortcut(action));
+            return;
+        }
+        log::warn!("Seite [{id}] wollte ein Yul-Kürzel auslösen ({name:.20}) – ignoriert");
         return;
     }
     if let Some(json) = body.strip_prefix("health:") {
@@ -391,15 +483,22 @@ impl WebEngine {
                 _ => true,
             }
         };
-        let s = send.clone();
-        let on_new_window = move |url: String, _features| {
-            s(EngineEvent::OpenUrl(url));
-            NewWindowResponse::Deny
+        // Pop-ups öffnen im selben Fenster. Unter Windows übernimmt das `events_win` (nur nach
+        // echtem Klick); auf dem Mac lässt WebKit Pop-ups ohne Klick ohnehin nicht zu.
+        #[cfg(not(windows))]
+        let on_new_window = {
+            let s = send.clone();
+            move |url: String, _features| {
+                s(EngineEvent::OpenUrl(url));
+                NewWindowResponse::Deny
+            }
         };
 
         // Die WebView existiert erst nach `build`; der IPC-Handler braucht sie aber, um CSS
         // zurückzuschicken. Deshalb ein schwacher Verweis, der danach gesetzt wird.
         let view_slot: Rc<OnceCell<Weak<WebView>>> = Rc::new(OnceCell::new());
+        #[cfg(windows)]
+        let send_keys = send.clone();
 
         let (comp, slot, ctx) = (shared.compiler.clone(), view_slot.clone(), shared.repaint.clone());
         let on_ipc = move |req: wry::http::Request<String>| {
@@ -423,7 +522,6 @@ impl WebEngine {
         let builder = builder
             .with_on_page_load_handler(on_load)
             .with_document_title_changed_handler(on_title)
-            .with_new_window_req_handler(on_new_window)
             .with_navigation_handler(on_navigate)
             .with_ipc_handler(on_ipc)
             .with_devtools(cfg!(debug_assertions))
@@ -431,6 +529,8 @@ impl WebEngine {
             .with_clipboard(true)
             // Leere Startseite: Fokus bleibt in der Omnibox, damit man sofort tippen kann.
             .with_focused(url.is_some() && visible);
+        #[cfg(not(windows))]
+        let builder = builder.with_new_window_req_handler(on_new_window);
 
         let builder = match url {
             Some(url) => builder.with_url(url),
@@ -440,8 +540,7 @@ impl WebEngine {
         #[cfg(windows)]
         let builder = {
             use wry::WebViewBuilderExtWindows;
-            // Browser-Kürzel wie Strg+J (Downloads) oder Strg+P bleiben aktiv, Yul-eigene
-            // Kürzel werden per Skript vorher abgefangen.
+            // Browser-Kürzel wie Strg+P bleiben aktiv; Yul-eigene fängt `events_win` vorher ab.
             builder.with_browser_accelerator_keys(true)
         };
 
@@ -451,6 +550,11 @@ impl WebEngine {
                 .context("System-WebView (Engine B) konnte nicht erstellt werden")?,
         );
         let _ = view_slot.set(Rc::downgrade(&view));
+
+        #[cfg(windows)]
+        if let Err(e) = events_win(&view, send_keys) {
+            log::error!("Tastenkürzel und Pop-ups in Engine B: {e}");
+        }
 
         #[cfg(windows)]
         if let Err(e) = crate::compiler_win::install(&view, id, shared.compiler.clone()) {

@@ -34,9 +34,9 @@ Stand: 4. Dezember 2026. Die Phasen 1–6 aus `SPEC.md` sind umgesetzt; hier ste
 - [x] Servo-Prozess eingeschränkt: niedrige Integritätsstufe (schreibt nur ins eigene Profil, kann andere Programme nicht fernsteuern) und Job-Objekt (keine weiteren Prozesse, endet mit Yul). Getestet: Seiten, DuckDuckGo, Video.
 - [ ] Weiter einschränken: AppContainer (dann auch kein Lesen fremder Dateien) – nur, wenn Servo darin noch zeichnen und Dateien hochladen kann.
 - [ ] Servo regelmäßig neu bauen (Sicherheitskorrekturen kommen nur so in Yul).
-- [ ] Seiten können Yul-Befehle per IPC auslösen (Einstellungen, Engine wechseln, Zusammenfassen) – einschränken.
-- [ ] Pop-ups ohne Nutzerklick öffnen sich im selben Fenster – nur nach echtem Klick zulassen.
-- [ ] Prüfen, wie Servo TLS-Zertifikate prüft.
+- [x] Seiten können keine Yul-Befehle mehr vortäuschen: Kürzel kommen unter Windows aus WebView2 (`AcceleratorKeyPressed`) bzw. aus dem Servo-Fenster, `key:`-Nachrichten aus Seiten werden ignoriert (Mac: nur bei wirklich gedrückten Tasten). Getestet: vorgetäuschte Kürzel in beiden Engines ignoriert, echtes Strg+K in Engine B. Echte Kürzel in Servo noch vom Nutzer zu prüfen (simulierte Tasten erreichen das Servo-Fenster nicht).
+- [x] Pop-ups nur nach echtem Klick oder Tastendruck (WebView2 `IsUserInitiated`, Servo: echte Eingabe im Fenster < 1 s vorher). Getestet: ohne Klick in beiden Engines blockiert, mit Tastendruck in Engine B geöffnet. In Servo mit Klick noch vom Nutzer zu prüfen.
+- [x] Servo lehnt ungültige Zertifikate ab (badssl.com: abgelaufen, selbstsigniert, falscher Host). Offen: Servos Fehlerseite ist roh (Zertifikat als Text, englischer Knopf „Allow certificate temporarily“).
 - [ ] Sicherungskopie des Update-Signaturschlüssels (`%USERPROFILE%\.yul-release`) – Aufgabe des Nutzers.
 
 ## Allgemein

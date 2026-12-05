@@ -92,6 +92,28 @@ const IPC_POLYFILL: &str = r#"
 })();
 "#;
 
+/// Yul-Tastenkürzel (Name wie in Yuls `Action::from_ipc`): Strg+Shift+D, Strg+L/K/E/J/,/T, F6.
+fn yul_shortcut(event: &winit::event::KeyEvent, m: ModifiersState) -> Option<&'static str> {
+    use winit::keyboard::{Key, NamedKey};
+    if m.alt_key() {
+        return None;
+    }
+    match &event.logical_key {
+        Key::Named(NamedKey::F6) if !m.control_key() && !m.shift_key() => Some("omnibox"),
+        Key::Character(c) if m.control_key() => match (c.to_lowercase().as_str(), m.shift_key()) {
+            ("d", true) => Some("debug"),
+            ("l", false) => Some("omnibox"),
+            ("k", false) => Some("stack"),
+            ("e", false) => Some("engine"),
+            ("j", false) => Some("summarize"),
+            (",", false) => Some("settings"),
+            ("t", false) => Some("newpage"),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// Zeilen pro Mausrad-Raste wie in servoshell.
 const LINE_HEIGHT: f32 = 76.0;
 const LINE_WIDTH: f32 = 76.0;
@@ -251,7 +273,12 @@ struct ViewDelegate {
     /// Spielen Medien (letzte Meldung der Media-Session)?
     media: Cell<bool>,
     pool: Pool,
+    /// Letzter echter Klick bzw. Tastendruck im Fenster (nicht vortäuschbar für die Seite).
+    last_input: Cell<Option<std::time::Instant>>,
 }
+
+/// So lange nach einem echten Klick/Tastendruck darf eine Seite ein Pop-up öffnen.
+const POPUP_AFTER_INPUT: std::time::Duration = std::time::Duration::from_secs(1);
 
 impl ViewDelegate {
     fn load(&self, webview: &WebView, url: Url) {
@@ -378,6 +405,12 @@ impl WebViewDelegate for ViewDelegate {
     /// Servo nennt die Ziel-URL erst, wenn die neue WebView navigiert – deshalb entsteht
     /// eine unsichtbare Hilfs-WebView, deren erste URL an Yul geht und die dann verschwindet.
     fn request_create_new(&self, _: WebView, request: CreateNewWebViewRequest) {
+        // Nur nach echter Nutzeraktion – sonst könnte jede Seite einen umleiten. Ohne Antwort
+        // auf die Anfrage liefert `window.open` der Seite einfach `null`.
+        if !self.last_input.get().is_some_and(|t| t.elapsed() < POPUP_AFTER_INPUT) {
+            emit(json!({"t": "popup_blocked", "id": self.id}));
+            return;
+        }
         let popup = request
             .builder(self.context.clone())
             .delegate(Rc::new(PopupDelegate { opener: self.id }))
@@ -692,6 +725,7 @@ impl State {
             controls: self.controls.clone(),
             media: Cell::new(false),
             pool: self.pool.clone(),
+            last_input: Cell::new(None),
         });
         let url = cmd["url"]
             .as_str()
@@ -743,6 +777,17 @@ impl View {
             },
             WindowEvent::ModifiersChanged(m) => self.modifiers.set(m.state()),
             WindowEvent::KeyboardInput { event, .. } => {
+                // Yul-Kürzel gehen an Yul, nicht an die Seite (die sie dann auch nicht
+                // vortäuschen kann – Yul nimmt sie nur aus diesem Ereignis an).
+                if event.state == ElementState::Pressed {
+                    self.delegate.last_input.set(Some(std::time::Instant::now()));
+                }
+                if let Some(action) = yul_shortcut(&event, self.modifiers.get()) {
+                    if event.state == ElementState::Pressed && !event.repeat {
+                        emit(json!({"t": "shortcut", "id": self.id, "action": action}));
+                    }
+                    return;
+                }
                 let ev = keyutils::keyboard_event_from_winit(&event, self.modifiers.get());
                 wv.notify_input_event(InputEvent::Keyboard(ev));
             },
@@ -756,6 +801,7 @@ impl View {
             },
             WindowEvent::MouseInput { state, button, .. } => {
                 if state == ElementState::Pressed {
+                    self.delegate.last_input.set(Some(std::time::Instant::now()));
                     // Klick in die Seite holt den Tastaturfokus (wie bei WebView2).
                     self.window.focus_window();
                     wv.set_focused(true);

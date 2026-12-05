@@ -82,6 +82,10 @@ impl ServoHost {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
+        // Nur zur Fehlersuche: Servo mit vollen Benutzerrechten.
+        if std::env::var_os("YUL_SERVO_NO_SANDBOX").is_some() {
+            cmd.arg("--no-sandbox");
+        }
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -335,6 +339,13 @@ fn read_events(out: impl BufRead, events: &Events, repaint: &egui::Context, jobs
                 }
             }
             "error" => log::error!("Servo [{id}]: {}", text("msg")),
+            "popup_blocked" => log::info!("Pop-up ohne Klick blockiert (Servo) [{id}]"),
+            // Tastenkürzel, vom Servo-Prozess im Fenster erkannt (nicht aus der Seite).
+            "shortcut" => {
+                if let Some(action) = crate::keys::Action::from_ipc(&text("action")) {
+                    send(id, EngineEvent::Shortcut(action));
+                }
+            }
             "sandbox" if v["ok"].as_bool() == Some(true) => log::info!("Servo: läuft mit niedrigen Rechten"),
             "sandbox" => log::warn!("Servo: läuft mit vollen Benutzerrechten – {}", text("msg")),
             _ => {}

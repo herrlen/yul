@@ -18,7 +18,7 @@ Stand: 4. Dezember 2026. Die Phasen 1–6 aus `SPEC.md` sind umgesetzt; hier ste
 - [ ] M3: Bilder im Stapel, Schlüsselbund für API-Keys, Auto-Update für den Mac – gebaut (`snapshot_mac.rs`, `keychain.rs`, `updater.rs`, `manifest-macos.json` aus `release.ps1`), auf dem Mac noch ungetestet. Grenzen: Bilder verlustfrei (größer als unter Windows, höchstens 1600 px breit); nach jedem Update fragt macOS einmal nach dem Schlüsselbund-Zugriff (ad-hoc-Signatur); Auto-Update erst ab der Version nach 0.1.3 und nur, wenn Yul.app in „Programme“ liegt.
 - [ ] M4: Servo auf dem Mac
 
-## Ladezeit (gemessen am 5. Dezember 2026, DuckDuckGo-Suche)
+## Ladezeit (gemessen am 5. Dezember 2026, DuckDuckGo-Suche; seit v0.1.4)
 
 - [x] Zeitmessung im Log: `Ladezeiten` (DNS, Verbindung, Server, erster Inhalt, fertig) und `Seite fertig` je Seite, Zeitstempel in ms.
 - [x] Servo führte Yuls Seiten-Skripte im selben Dokument bis zu 24× aus (u. a. Tastenkürzel vielfach) – jetzt je Skript nur einmal.

@@ -10,6 +10,8 @@ mod compiler_win;
 mod cookies_win;
 mod engine;
 #[cfg(windows)]
+mod appcontainer;
+#[cfg(windows)]
 mod job;
 mod keychain;
 mod keys;

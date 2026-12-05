@@ -72,6 +72,24 @@ pub fn allow_writes(dir: &Path) -> Result<(), String> {
     }
 }
 
+/// Läuft der Prozess schon in einem AppContainer (von Yul so gestartet)? Dann ist er bereits
+/// auf niedriger Stufe und darf ohnehin nur, was Yul freigegeben hat.
+pub fn in_appcontainer() -> bool {
+    use windows_sys::Win32::Security::{GetTokenInformation, TokenIsAppContainer};
+    // SAFETY: Ausgabezeiger auf lokale Variablen; Handle wird geschlossen.
+    unsafe {
+        let mut token: HANDLE = std::ptr::null_mut();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            return false;
+        }
+        let mut is: u32 = 0;
+        let mut len = 0u32;
+        let ok = GetTokenInformation(token, TokenIsAppContainer, std::ptr::from_mut(&mut is).cast(), 4, &mut len);
+        CloseHandle(token);
+        ok != 0 && is != 0
+    }
+}
+
 /// Senkt den eigenen Prozess auf die niedrige Integritätsstufe. Gilt sofort und lässt sich
 /// nicht rückgängig machen.
 pub fn lower_integrity() -> Result<(), String> {

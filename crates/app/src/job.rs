@@ -51,8 +51,13 @@ impl Job {
 
     pub fn assign(&self, child: &Child) -> Result<()> {
         use std::os::windows::io::AsRawHandle;
-        // SAFETY: beide Handles sind gültig, solange `child` und `self` leben.
-        unsafe { AssignProcessToJobObject(self.0, HANDLE(child.as_raw_handle()))? };
+        self.assign_handle(HANDLE(child.as_raw_handle()))
+    }
+
+    /// Wie [`assign`](Self::assign), für ein rohes Prozess-Handle.
+    pub fn assign_handle(&self, process: HANDLE) -> Result<()> {
+        // SAFETY: `self.0` ist gültig; `process` laut Aufrufer ein gültiges Prozess-Handle.
+        unsafe { AssignProcessToJobObject(self.0, process)? };
         Ok(())
     }
 }

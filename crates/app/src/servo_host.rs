@@ -7,9 +7,10 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
+use std::ffi::OsString;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -49,9 +50,40 @@ struct Job {
 
 type Jobs = Arc<Mutex<HashMap<u64, Job>>>;
 
+/// Der Servo-Prozess – normal gestartet oder (Windows) im AppContainer.
+enum Proc {
+    Std(Child),
+    #[cfg(windows)]
+    Contained(crate::appcontainer::Contained),
+}
+
+impl Proc {
+    fn exited(&mut self) -> bool {
+        match self {
+            Proc::Std(c) => matches!(c.try_wait(), Ok(Some(_))),
+            #[cfg(windows)]
+            Proc::Contained(c) => c.exited(),
+        }
+    }
+
+    fn kill(&mut self) {
+        match self {
+            Proc::Std(c) => {
+                let _ = c.kill();
+            }
+            #[cfg(windows)]
+            Proc::Contained(c) => c.kill(),
+        }
+    }
+}
+
+type Started = (Proc, Box<dyn Write + Send>, Box<dyn Read + Send>);
+/// Befehlskanal zu Servo – auch der Lese-Thread schreibt (Antworten auf `pick_files`).
+type Stdin = Arc<Mutex<Box<dyn Write + Send>>>;
+
 pub struct ServoHost {
-    child: RefCell<Child>,
-    stdin: RefCell<ChildStdin>,
+    child: RefCell<Proc>,
+    stdin: Stdin,
     alive: Arc<AtomicBool>,
     jobs: Jobs,
     next_req: Cell<u64>,
@@ -64,58 +96,81 @@ pub struct ServoHost {
 }
 
 impl ServoHost {
-    /// Startet den Prozess. `parent` ist das Fenster-Handle (HWND) des Yul-Fensters.
+    /// Startet den Prozess. `parent` ist das Fenster-Handle (HWND) des Yul-Fensters,
+    /// `filters` Yuls Filter-Cache (Servo liest ihn).
     pub fn spawn(
         exe: &Path,
         parent: isize,
         profile: &Path,
+        filters: &Path,
         events: Events,
         repaint: egui::Context,
         scripts: &[&str],
     ) -> Result<Rc<Self>> {
-        let mut cmd = Command::new(exe);
-        cmd.arg("--parent")
-            .arg(parent.to_string())
-            .arg("--profile")
-            .arg(profile)
-            .current_dir(exe.parent().unwrap_or(Path::new(".")))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+        let mut args: Vec<OsString> =
+            vec!["--parent".into(), parent.to_string().into(), "--profile".into(), profile.into()];
         // Nur zur Fehlersuche: Servo mit vollen Benutzerrechten.
-        if std::env::var_os("YUL_SERVO_NO_SANDBOX").is_some() {
-            cmd.arg("--no-sandbox");
+        let no_sandbox = std::env::var_os("YUL_SERVO_NO_SANDBOX").is_some();
+        if no_sandbox {
+            args.push("--no-sandbox".into());
         }
         #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
-        }
-        let mut child = cmd.spawn().with_context(|| format!("{} starten", exe.display()))?;
-        // Sofort nach dem Start, bevor Servo eine Seite lädt.
-        #[cfg(windows)]
-        let sandbox = match crate::job::Job::sandbox().and_then(|j| j.assign(&child).map(|()| j)) {
+        let sandbox = match crate::job::Job::sandbox() {
             Ok(j) => Some(j),
             Err(e) => {
                 log::warn!("Servo-Job-Objekt: {e:#}");
                 None
             }
         };
-        let stdin = child.stdin.take().context("stdin")?;
-        let stdout = child.stdout.take().context("stdout")?;
+        let mut started = None;
+        // Standard: AppContainer. Klappt der Start nicht (oder ist er per
+        // `YUL_SERVO_NO_APPCONTAINER` abgeschaltet), senkt Servo sich selbst auf niedrige Rechte.
+        #[cfg(windows)]
+        if !no_sandbox
+            && std::env::var_os("YUL_SERVO_NO_APPCONTAINER").is_none()
+            && let Some(job) = &sandbox
+        {
+            match spawn_contained(exe, &args, profile, filters, job) {
+                Ok(s) => started = Some(s),
+                Err(e) => log::warn!("Servo im AppContainer: {e:#} – starte ohne"),
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = filters;
+        let (proc, stdin, stdout) = match started {
+            Some(s) => s,
+            None => spawn_std(
+                exe,
+                &args,
+                #[cfg(windows)]
+                sandbox.as_ref(),
+            )?,
+        };
         let alive = Arc::new(AtomicBool::new(true));
         let jobs: Jobs = Arc::default();
+        let stdin: Stdin = Arc::new(Mutex::new(stdin));
+        // Im AppContainer übernimmt Yul, was Servo dort nicht darf.
+        let broker = match &proc {
+            #[cfg(windows)]
+            Proc::Contained(c) => Some(Broker {
+                parent,
+                pid: c.pid(),
+                uploads: profile.join(UPLOADS),
+                stdin: stdin.clone(),
+                picking: Arc::default(),
+            }),
+            _ => None,
+        };
 
         let (a, j) = (alive.clone(), jobs.clone());
         std::thread::Builder::new()
             .name("yul-servo-out".into())
-            .spawn(move || read_events(BufReader::new(stdout), &events, &repaint, &j, &a))
+            .spawn(move || read_events(BufReader::new(stdout), &events, &repaint, &j, &a, broker))
             .context("Lese-Thread")?;
 
         let host = Rc::new(Self {
-            child: RefCell::new(child),
-            stdin: RefCell::new(stdin),
+            child: RefCell::new(proc),
+            stdin,
             alive,
             jobs,
             next_req: Cell::new(1),
@@ -171,8 +226,7 @@ impl ServoHost {
     }
 
     fn send_raw(&self, line: &str) {
-        let mut stdin = self.stdin.borrow_mut();
-        if writeln!(stdin, "{line}").and_then(|()| stdin.flush()).is_err() {
+        if !write_line(&self.stdin, line) {
             self.alive.store(false, Ordering::Relaxed);
         }
     }
@@ -190,13 +244,72 @@ impl Drop for ServoHost {
         let mut child = self.child.borrow_mut();
         // Kurz Zeit zum sauberen Beenden (Cookies auf die Platte), dann hart.
         for _ in 0..20 {
-            if matches!(child.try_wait(), Ok(Some(_))) {
+            if child.exited() {
                 return;
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
-        let _ = child.kill();
+        child.kill();
     }
+}
+
+fn write_line(stdin: &Stdin, line: &str) -> bool {
+    let Ok(mut stdin) = stdin.lock() else { return false };
+    writeln!(stdin, "{line}").and_then(|()| stdin.flush()).is_ok()
+}
+
+/// Normaler Start; der Prozess kommt sofort ins Job-Objekt, bevor Servo eine Seite lädt.
+fn spawn_std(exe: &Path, args: &[OsString], #[cfg(windows)] job: Option<&crate::job::Job>) -> Result<Started> {
+    let mut cmd = Command::new(exe);
+    cmd.args(args)
+        .current_dir(exe.parent().unwrap_or(Path::new(".")))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = cmd.spawn().with_context(|| format!("{} starten", exe.display()))?;
+    #[cfg(windows)]
+    if let Some(job) = job
+        && let Err(e) = job.assign(&child)
+    {
+        log::warn!("Servo-Job-Objekt: {e:#}");
+    }
+    let stdin = child.stdin.take().context("stdin")?;
+    let stdout = child.stdout.take().context("stdout")?;
+    Ok((Proc::Std(child), Box::new(stdin), Box::new(stdout)))
+}
+
+/// Start im AppContainer: Servo sieht nur seinen Programmordner, den Filter-Cache und das
+/// eigene Profil.
+#[cfg(windows)]
+fn spawn_contained(
+    exe: &Path,
+    args: &[OsString],
+    profile: &Path,
+    filters: &Path,
+    job: &crate::job::Job,
+) -> Result<Started> {
+    use crate::appcontainer::{Access, spawn};
+    let tmp = profile.join("tmp");
+    // Kopien hochgeladener Dateien vom letzten Mal weg.
+    let _ = std::fs::remove_dir_all(profile.join(UPLOADS));
+    std::fs::create_dir_all(&tmp).context("Servo-Profil anlegen")?;
+    std::fs::create_dir_all(filters).context("Filter-Ordner anlegen")?;
+    let dir = exe.parent().unwrap_or(Path::new("."));
+    let args: Vec<&std::ffi::OsStr> = args.iter().map(OsString::as_os_str).collect();
+    let grants = [(dir, Access::ReadExecute), (filters, Access::ReadExecute), (profile, Access::Full)];
+    let env = [("TEMP", tmp.as_os_str()), ("TMP", tmp.as_os_str()), ("RUST_BACKTRACE", "1".as_ref())];
+    // Fehlerausgaben (Panics) für die Fehlersuche; wird bei jedem Start neu angelegt.
+    let stderr = tmp.join("servo-stderr.log");
+    let c = spawn(exe, &args, &grants, &env, Some(&stderr), job)?;
+    let stdin = c.stdin.try_clone().context("stdin")?;
+    let stdout = c.stdout.try_clone().context("stdout")?;
+    Ok((Proc::Contained(c), Box::new(stdin), Box::new(stdout)))
 }
 
 /// Eine Yul-Ansicht in Servo.
@@ -294,7 +407,159 @@ impl Drop for ServoView {
     }
 }
 
-fn read_events(out: impl BufRead, events: &Events, repaint: &egui::Context, jobs: &Jobs, alive: &AtomicBool) {
+/// Kopien hochgeladener Dateien, relativ zum Servo-Profil.
+const UPLOADS: &str = "tmp/uploads";
+/// Mehr kopiert Yul für einen Upload nicht (z. B. versehentlich ein riesiger Ordner).
+const UPLOAD_LIMIT: u64 = 2 << 30;
+
+/// Was Yul für einen Servo im AppContainer erledigt: seine Fenster in Yuls Fenster `parent`
+/// hängen und Dateien zum Hochladen auswählen (Servo darf die Originale nicht lesen; Yul
+/// kopiert sie nach `uploads`).
+#[cfg_attr(not(windows), allow(dead_code))]
+struct Broker {
+    parent: isize,
+    pid: u32,
+    uploads: PathBuf,
+    stdin: Stdin,
+    /// Höchstens ein Dateidialog gleichzeitig (ein übernommener Servo könnte sonst fluten).
+    picking: Arc<AtomicBool>,
+}
+
+impl Broker {
+    /// Nur Fenster, die wirklich dem Servo-Prozess gehören – sonst könnte ein übernommener
+    /// Servo fremde Fenster in Yul ziehen lassen.
+    #[cfg(windows)]
+    fn reparent(&self, hwnd: isize) {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{GetWindowThreadProcessId, SetParent};
+        let child = HWND(hwnd as *mut _);
+        let mut pid = 0;
+        // SAFETY: GetWindowThreadProcessId verträgt ungültige Handles (liefert 0).
+        unsafe { GetWindowThreadProcessId(child, Some(&mut pid)) };
+        if pid == 0 || pid != self.pid {
+            log::warn!("Servo wollte ein fremdes Fenster umhängen – ignoriert");
+            return;
+        }
+        // SAFETY: Fenster gehört dem Servo-Prozess, `parent` ist Yuls Hauptfenster.
+        if let Err(e) = unsafe { SetParent(child, Some(HWND(self.parent as *mut _))) } {
+            log::error!("Servo-Fenster umhängen: {e}");
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn reparent(&self, _hwnd: isize) {}
+
+    /// Dateidialog in Yul; Servo bekommt Kopien (Antwort `files`, leer = abgebrochen).
+    fn pick_files(&self, v: &Value) {
+        let token = v["token"].as_u64().unwrap_or_default();
+        let filters: Vec<String> =
+            v["filters"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+        let (multi, dir) = (v["multi"].as_bool() == Some(true), v["dir"].as_bool() == Some(true));
+        let cancel = || write_line(&self.stdin, &json!({"t": "files", "token": token, "paths": []}).to_string());
+        if self.picking.swap(true, Ordering::AcqRel) {
+            cancel();
+            return;
+        }
+        let (parent, uploads, stdin, picking) =
+            (self.parent, self.uploads.clone(), self.stdin.clone(), self.picking.clone());
+        let spawned = std::thread::Builder::new().name("yul-upload".into()).spawn(move || {
+            let picked = pick_dialog(parent, &filters, multi, dir);
+            let paths = if picked.is_empty() {
+                Vec::new()
+            } else {
+                copy_for_upload(&uploads, &picked).unwrap_or_else(|e| {
+                    log::error!("Dateien für Servo kopieren: {e:#}");
+                    Vec::new()
+                })
+            };
+            picking.store(false, Ordering::Release);
+            write_line(&stdin, &json!({"t": "files", "token": token, "paths": paths}).to_string());
+        });
+        if spawned.is_err() {
+            self.picking.store(false, Ordering::Release);
+            cancel();
+        }
+    }
+}
+
+#[cfg(windows)]
+fn pick_dialog(parent: isize, filters: &[String], multi: bool, dir: bool) -> Vec<PathBuf> {
+    use wry::raw_window_handle::{
+        DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, RawWindowHandle, Win32WindowHandle,
+        WindowHandle,
+    };
+    struct Owner(isize);
+    impl HasWindowHandle for Owner {
+        fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
+            let hwnd = std::num::NonZeroIsize::new(self.0).ok_or(HandleError::Unavailable)?;
+            // SAFETY: Yuls Hauptfenster lebt so lange wie die App.
+            Ok(unsafe { WindowHandle::borrow_raw(RawWindowHandle::Win32(Win32WindowHandle::new(hwnd))) })
+        }
+    }
+    impl HasDisplayHandle for Owner {
+        fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
+            Ok(DisplayHandle::windows())
+        }
+    }
+    let mut d = rfd::FileDialog::new().set_parent(&Owner(parent));
+    if !filters.is_empty() {
+        d = d.add_filter("Erlaubte Dateien", filters);
+    }
+    if dir {
+        d.pick_folder().into_iter().collect()
+    } else if multi {
+        d.pick_files().unwrap_or_default()
+    } else {
+        d.pick_file().into_iter().collect()
+    }
+}
+
+#[cfg(not(windows))]
+fn pick_dialog(_parent: isize, _filters: &[String], _multi: bool, _dir: bool) -> Vec<PathBuf> {
+    Vec::new()
+}
+
+/// Kopiert die gewählten Dateien/Ordner in einen neuen Unterordner von `uploads` und gibt die
+/// Pfade der Kopien zurück (Dateinamen bleiben, die Seite sieht dieselben Namen).
+/// Verknüpfungen (Symlinks) werden nicht verfolgt.
+fn copy_for_upload(uploads: &Path, picked: &[PathBuf]) -> Result<Vec<PathBuf>> {
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let dest = uploads.join(stamp.to_string());
+    std::fs::create_dir_all(&dest).with_context(|| format!("{} anlegen", dest.display()))?;
+    let mut budget = UPLOAD_LIMIT;
+    let mut out = Vec::new();
+    for p in picked {
+        let name = p.file_name().context("Pfad ohne Namen")?;
+        let target = dest.join(name);
+        copy_tree(p, &target, &mut budget)?;
+        out.push(target);
+    }
+    Ok(out)
+}
+
+fn copy_tree(from: &Path, to: &Path, budget: &mut u64) -> Result<()> {
+    let meta = std::fs::symlink_metadata(from).with_context(|| from.display().to_string())?;
+    if meta.is_dir() {
+        std::fs::create_dir_all(to)?;
+        for entry in std::fs::read_dir(from)? {
+            let entry = entry?;
+            copy_tree(&entry.path(), &to.join(entry.file_name()), budget)?;
+        }
+    } else if meta.is_file() {
+        *budget = budget.checked_sub(meta.len()).context("Auswahl größer als 2 GB")?;
+        std::fs::copy(from, to).with_context(|| format!("{} kopieren", from.display()))?;
+    }
+    Ok(())
+}
+
+fn read_events(
+    out: impl BufRead,
+    events: &Events,
+    repaint: &egui::Context,
+    jobs: &Jobs,
+    alive: &AtomicBool,
+    broker: Option<Broker>,
+) {
     let send = |id: ViewId, ev: EngineEvent| {
         let _ = events.send((id, ev));
         repaint.request_repaint();
@@ -312,7 +577,12 @@ fn read_events(out: impl BufRead, events: &Events, repaint: &egui::Context, jobs
             "title" => send(id, EngineEvent::Title(text("title"))),
             "open_url" => send(id, EngineEvent::OpenUrl(text("url"))),
             "ipc" => send(id, EngineEvent::Ipc(text("msg"))),
-            "crashed" => send(id, EngineEvent::Crashed(text("reason"))),
+            "crashed" => {
+                if let Some(bt) = v["backtrace"].as_str().filter(|b| !b.is_empty()) {
+                    log::error!("Servo-Absturz [{id}] {}:\n{bt}", text("reason"));
+                }
+                send(id, EngineEvent::Crashed(text("reason")));
+            }
             "use_prerender" => send(id, EngineEvent::UsePrerender(text("url"))),
             "filters_loaded" => log::info!("Servo: Filter geladen ({} Regeln, {} ms)", v["rules"], v["ms"]),
             "filter_stats" => {
@@ -339,12 +609,24 @@ fn read_events(out: impl BufRead, events: &Events, repaint: &egui::Context, jobs
                 }
             }
             "error" => log::error!("Servo [{id}]: {}", text("msg")),
+            "reparent" => {
+                if let (Some(b), Some(hwnd)) = (&broker, v["hwnd"].as_i64()) {
+                    b.reparent(hwnd as isize);
+                }
+            }
+            "pick_files" => match &broker {
+                Some(b) => b.pick_files(&v),
+                None => log::warn!("Servo wollte die Dateiauswahl von Yul – ignoriert"),
+            },
             "popup_blocked" => log::info!("Pop-up ohne Klick blockiert (Servo) [{id}]"),
             // Tastenkürzel, vom Servo-Prozess im Fenster erkannt (nicht aus der Seite).
             "shortcut" => {
                 if let Some(action) = crate::keys::Action::from_ipc(&text("action")) {
                     send(id, EngineEvent::Shortcut(action));
                 }
+            }
+            "sandbox" if v["ok"].as_bool() == Some(true) && text("mode") == "appcontainer" => {
+                log::info!("Servo: läuft im AppContainer");
             }
             "sandbox" if v["ok"].as_bool() == Some(true) => log::info!("Servo: läuft mit niedrigen Rechten"),
             "sandbox" => log::warn!("Servo: läuft mit vollen Benutzerrechten – {}", text("msg")),
@@ -418,6 +700,28 @@ fn cookie_from_json(v: &Value) -> Option<Cookie> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn upload_copies_keep_names_and_respect_limit() {
+        let base = std::env::temp_dir().join(format!("yul-upload-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let src = base.join("src");
+        std::fs::create_dir_all(src.join("ordner/unter")).unwrap();
+        std::fs::write(src.join("bild.png"), b"123").unwrap();
+        std::fs::write(src.join("ordner/unter/a.txt"), b"abc").unwrap();
+        let uploads = base.join("uploads");
+
+        let out = copy_for_upload(&uploads, &[src.join("bild.png"), src.join("ordner")]).unwrap();
+        assert_eq!(out.len(), 2);
+        assert!(out.iter().all(|p| p.starts_with(&uploads)));
+        assert_eq!(out[0].file_name().unwrap(), "bild.png");
+        assert_eq!(std::fs::read(&out[0]).unwrap(), b"123");
+        assert_eq!(std::fs::read(out[1].join("unter/a.txt")).unwrap(), b"abc");
+
+        let mut budget = 2;
+        assert!(copy_tree(&src.join("bild.png"), &base.join("x"), &mut budget).is_err(), "über dem Limit");
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     #[test]
     fn cookie_roundtrip() {

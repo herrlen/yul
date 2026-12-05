@@ -48,7 +48,7 @@ Yul hieß bis Dezember 2026 **Lenny**. Beim ersten Start übernimmt Yul ein alte
 - **Router** (`crates/core/src/router`):
   1. Lernliste
   2. Kompat-Liste (`compat.json`: Google Docs, Office, Streaming mit DRM, Banken u. a.; eine `compat.json` im Datenordner ergänzt sie) – nur wirksam, wenn Engine A Standard ist
-  3. Standard: **seit v0.1.5 Engine B** (`DEFAULT_ENGINE`). WebView2 läuft in der Edge-Sandbox und bekommt Microsofts Sicherheitsupdates; Servo hat in Yul keine Sandbox und wird nur mit Yul-Releases aktualisiert. Servo lädt deshalb nur Domains, für die man es mit `Strg+E` gewählt hat.
+  3. Standard: **seit v0.1.5 Engine B** (`DEFAULT_ENGINE`). WebView2 läuft in der Edge-Sandbox und bekommt Microsofts Sicherheitsupdates; Servo läuft unter Windows in einem AppContainer (sieht nur seinen Programmordner, den Filter-Cache und sein Profil; Uploads gibt Yul als Kopien weiter) und in einem Job-Objekt ohne weitere Prozesse, wird aber nur mit Yul-Releases aktualisiert. Servo lädt deshalb nur Domains, für die man es mit `Strg+E` gewählt hat.
 
   Die Lernliste steht bewusst vor der Kompat-Liste, damit eine bewusste Wahl mit `Strg+E` auch auf Kompat-Domains gilt.
 - **Heuristik nach dem Laden in A (1,5 s):** Wechsel auf B, wenn

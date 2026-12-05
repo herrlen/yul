@@ -55,11 +55,20 @@ pub struct Controls {
     proxy: EventLoopProxy<UserEvent>,
     pending: RefCell<HashMap<u64, Pending>>,
     next: Cell<u64>,
+    /// Im AppContainer: Dateiauswahl übernimmt Yul (`pick_files` → Befehl `files`) – Servo
+    /// darf die Originaldateien nicht lesen, Yul legt Kopien ins Servo-Profil.
+    brokered: bool,
 }
 
 impl Controls {
-    pub fn new(proxy: EventLoopProxy<UserEvent>) -> Self {
-        Self { proxy, pending: RefCell::default(), next: Cell::new(1) }
+    pub fn new(proxy: EventLoopProxy<UserEvent>, brokered: bool) -> Self {
+        Self { proxy, pending: RefCell::default(), next: Cell::new(1), brokered }
+    }
+
+    /// Antwort von Yul auf `pick_files`.
+    pub fn files_from_yul(&self, token: u64, paths: Vec<PathBuf>) {
+        let answer = if paths.is_empty() { Answer::Cancel } else { Answer::Paths(paths) };
+        self.answer(token, answer);
     }
 
     /// Merkt sich die Anfrage und startet den Dialog-Thread.
@@ -102,6 +111,14 @@ impl Controls {
                     .filter(|p| !p.is_empty() && !p.contains('/'))
                     .collect();
                 let (multi, dir) = (f.allow_select_multiple(), f.select_directory());
+                if self.brokered {
+                    let token = self.next.replace(self.next.get() + 1);
+                    self.pending.borrow_mut().insert(token, Pending::Files(f));
+                    crate::emit(serde_json::json!({
+                        "t": "pick_files", "token": token, "filters": filters, "multi": multi, "dir": dir,
+                    }));
+                    return;
+                }
                 self.spawn(Pending::Files(f), move || ui::files(owner, &filters, multi, dir));
             },
             EmbedderControl::SelectElement(s) => {

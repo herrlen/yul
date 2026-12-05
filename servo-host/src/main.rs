@@ -395,8 +395,10 @@ impl WebViewDelegate for ViewDelegate {
         }
     }
 
-    fn notify_crashed(&self, _: WebView, reason: String, _backtrace: Option<String>) {
-        emit(json!({"t": "crashed", "id": self.id, "reason": reason}));
+    fn notify_crashed(&self, _: WebView, reason: String, backtrace: Option<String>) {
+        // Backtrace gekürzt mitschicken – Yul schreibt ihn ins Log (Fehlersuche).
+        let backtrace = backtrace.map(|b| b.chars().take(16 * 1024).collect::<String>());
+        emit(json!({"t": "crashed", "id": self.id, "reason": reason, "backtrace": backtrace}));
     }
 
     fn notify_closed(&self, _: WebView) {
@@ -435,6 +437,10 @@ struct State {
     servo: Servo,
     content: Rc<UserContentManager>,
     parent: Option<NonZeroIsize>,
+    /// Im AppContainer darf Servo kein Kindfenster in Yuls Fenster anlegen (Windows
+    /// verweigert das prozessübergreifend). Die Ansichten entstehen dann als Kinder dieses
+    /// unsichtbaren eigenen Fensters; Yul hängt sie danach in sein Fenster um (`reparent`).
+    anchor: Option<Window>,
     views: RefCell<HashMap<u64, Rc<View>>>,
     by_window: RefCell<HashMap<WindowId, u64>>,
     filter: Rc<Filter>,
@@ -446,14 +452,29 @@ struct State {
 
 enum App {
     /// `early`: Befehle, die vor dem Start von Servo ankamen (Yul sendet sofort).
-    Starting { waker: Waker, parent: Option<NonZeroIsize>, profile: Option<PathBuf>, early: Vec<Value> },
+    Starting { waker: Waker, parent: Option<NonZeroIsize>, contained: bool, profile: Option<PathBuf>, early: Vec<Value> },
     Running(Rc<State>),
 }
 
 impl ApplicationHandler<UserEvent> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        let Self::Starting { waker, parent, profile, early } = self else { return };
+        let Self::Starting { waker, parent, contained, profile, early } = self else { return };
         let early = std::mem::take(early);
+        let anchor = if *contained && parent.is_some() {
+            let attrs = Window::default_attributes()
+                .with_title("Yul – Servo")
+                .with_decorations(false)
+                .with_visible(false);
+            match event_loop.create_window(attrs) {
+                Ok(w) => Some(w),
+                Err(e) => {
+                    emit(json!({"t": "error", "msg": format!("Hilfsfenster: {e}")}));
+                    None
+                },
+            }
+        } else {
+            None
+        };
         let opts = Opts { config_dir: profile.clone(), ..Opts::default() };
         let servo = ServoBuilder::default()
             .opts(opts)
@@ -467,10 +488,11 @@ impl ApplicationHandler<UserEvent> for App {
             servo,
             content,
             parent: *parent,
+            anchor,
             views: RefCell::default(),
             by_window: RefCell::default(),
             filter: Rc::new(Filter::new()),
-            controls: Rc::new(controls::Controls::new(waker.0.clone())),
+            controls: Rc::new(controls::Controls::new(waker.0.clone(), *contained)),
             pool: Rc::default(),
             proxy: waker.0.clone(),
         }));
@@ -541,6 +563,11 @@ impl State {
                 }
             },
             "compiler" => self.configure_filter(cmd),
+            "files" => {
+                let paths = cmd["paths"].as_array().into_iter().flatten().filter_map(Value::as_str);
+                let paths = paths.map(PathBuf::from).collect();
+                self.controls.files_from_yul(cmd["token"].as_u64().unwrap_or_default(), paths);
+            },
             "pool" => {
                 let map = cmd["map"].as_object().into_iter().flatten();
                 *self.pool.borrow_mut() = map.filter_map(|(u, v)| Some((u.clone(), v.as_u64()?))).collect();
@@ -701,13 +728,22 @@ impl State {
             .with_decorations(false)
             .with_visible(false)
             .with_inner_size(PhysicalSize::new(16, 16));
-        if let Some(hwnd) = self.parent {
+        let anchor = self.anchor.as_ref().and_then(|a| match a.window_handle().map(|h| h.as_raw()) {
+            Ok(RawWindowHandle::Win32(h)) => Some(h.hwnd),
+            _ => None,
+        });
+        if let Some(hwnd) = anchor.or(self.parent) {
             let raw = RawWindowHandle::Win32(Win32WindowHandle::new(hwnd));
             // SAFETY: Yul hält sein Fenster offen, solange es uns gibt; endet Yul,
-            // schließt sich stdin und wir beenden uns.
+            // schließt sich stdin und wir beenden uns. Das Hilfsfenster lebt so lange wie `self`.
             attrs = unsafe { attrs.with_parent_window(Some(raw)) };
         }
         let window = Rc::new(event_loop.create_window(attrs).map_err(|e| e.to_string())?);
+        if anchor.is_some()
+            && let Ok(RawWindowHandle::Win32(h)) = window.window_handle().map(|h| h.as_raw())
+        {
+            emit(json!({"t": "reparent", "id": id, "hwnd": h.hwnd.get()}));
+        }
         let display = event_loop.display_handle().map_err(|e| e.to_string())?;
         let handle = window.window_handle().map_err(|e| e.to_string())?;
         let context = Rc::new(
@@ -984,14 +1020,17 @@ fn main() {
         let _ = std::fs::create_dir_all(p);
     }
     // Vor allem anderen: ab hier läuft fremder Code nur noch mit niedrigen Rechten.
-    if sandbox {
+    let contained = sandbox && sandbox::in_appcontainer();
+    if contained {
+        emit(json!({"t": "sandbox", "ok": true, "mode": "appcontainer"}));
+    } else if sandbox {
         let res = match &profile {
             Some(p) => sandbox::allow_writes(p),
             None => Ok(()),
         }
         .and_then(|()| sandbox::lower_integrity());
         match res {
-            Ok(()) => emit(json!({"t": "sandbox", "ok": true})),
+            Ok(()) => emit(json!({"t": "sandbox", "ok": true, "mode": "low"})),
             Err(e) => emit(json!({"t": "sandbox", "ok": false, "msg": e})),
         }
     } else {
@@ -1021,7 +1060,7 @@ fn main() {
         })
         .expect("stdin-Thread");
 
-    let mut app = App::Starting { waker: Waker(proxy), parent, profile, early: Vec::new() };
+    let mut app = App::Starting { waker: Waker(proxy), parent, contained, profile, early: Vec::new() };
     if let Err(e) = event_loop.run_app(&mut app) {
         eprintln!("Event-Loop: {e}");
     }

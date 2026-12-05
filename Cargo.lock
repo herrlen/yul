@@ -5321,7 +5321,7 @@ dependencies = [
 
 [[package]]
 name = "yul"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -5367,7 +5367,7 @@ dependencies = [
 
 [[package]]
 name = "yul-core"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -5381,7 +5381,7 @@ dependencies = [
 
 [[package]]
 name = "yul-update"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

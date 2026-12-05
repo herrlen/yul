@@ -428,8 +428,10 @@ struct Broker {
 impl Broker {
     /// Nur Fenster, die wirklich dem Servo-Prozess gehören – sonst könnte ein übernommener
     /// Servo fremde Fenster in Yul ziehen lassen.
+    /// Danach bekommt Servo `reparented`: erst jetzt gelten Positionen relativ zu Yuls Fenster
+    /// (vorher bezogen sie sich aufs Hilfsfenster und die Ansicht lag beim ersten Start falsch).
     #[cfg(windows)]
-    fn reparent(&self, hwnd: isize) {
+    fn reparent(&self, id: u64, hwnd: isize) {
         use windows::Win32::Foundation::HWND;
         use windows::Win32::UI::WindowsAndMessaging::{GetWindowThreadProcessId, SetParent};
         let child = HWND(hwnd as *mut _);
@@ -443,11 +445,13 @@ impl Broker {
         // SAFETY: Fenster gehört dem Servo-Prozess, `parent` ist Yuls Hauptfenster.
         if let Err(e) = unsafe { SetParent(child, Some(HWND(self.parent as *mut _))) } {
             log::error!("Servo-Fenster umhängen: {e}");
+            return;
         }
+        write_line(&self.stdin, &json!({"t": "reparented", "id": id}).to_string());
     }
 
     #[cfg(not(windows))]
-    fn reparent(&self, _hwnd: isize) {}
+    fn reparent(&self, _id: u64, _hwnd: isize) {}
 
     /// Dateidialog in Yul; Servo bekommt Kopien (Antwort `files`, leer = abgebrochen).
     fn pick_files(&self, v: &Value) {
@@ -611,7 +615,7 @@ fn read_events(
             "error" => log::error!("Servo [{id}]: {}", text("msg")),
             "reparent" => {
                 if let (Some(b), Some(hwnd)) = (&broker, v["hwnd"].as_i64()) {
-                    b.reparent(hwnd as isize);
+                    b.reparent(u64::from(id), hwnd as isize);
                 }
             }
             "pick_files" => match &broker {

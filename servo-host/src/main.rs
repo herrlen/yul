@@ -10,6 +10,9 @@
 //!   scripts {list}                 Init-Skripte für alle künftigen Seiten
 //!   create {id, url?, visible}     neue Ansicht
 //!   bounds {id, x, y, w, h}        Lage in physischen Pixeln relativ zum Yul-Fenster
+//!   reparented {id}                (AppContainer) Yul hat das Fenster umgehängt; erst
+//!                                  danach wird `bounds` angewandt
+//!   files {token, paths}           (AppContainer) Yuls Antwort auf `pick_files`
 //!   visible {id, v} | focus {id} | close {id}
 //!   navigate {id, url} | back {id} | forward {id} | reload {id}
 //!   eval {id, js, req?}            mit `req` kommt das Ergebnis zurück
@@ -23,7 +26,7 @@
 //!   clear_data | quit
 //! Ereignisse (hier → Yul): ready, load_started, load_finished, title, open_url, ipc,
 //!   eval, cookies, cookies_set, screenshot, crashed, closed, media {id, playing},
-//!   use_prerender {id, url},
+//!   use_prerender {id, url}, reparent {id, hwnd}, pick_files {token, filters, multi, dir},
 //!   filter_stats {id, page, session}  Zahlen der Seite, Zuwachs der Sitzungssummen
 //!
 //! Der Netzwerkfilter läuft hier im Prozess (gleicher Code wie in Yul, Crate
@@ -121,6 +124,23 @@ const LINE_HEIGHT: f32 = 76.0;
 const LINE_WIDTH: f32 = 76.0;
 
 static OUT: Mutex<()> = Mutex::new(());
+
+/// Servo legt IndexedDB & Co. seit Dezember 2026 unter `client-storage-v1` statt
+/// `clientstorage\default_v1` ab (gleiches Format). Alte Profile ziehen einmal um, damit
+/// Website-Daten aus Engine A ein Update überleben.
+fn migrate_client_storage(profile: &std::path::Path) {
+    let old = profile.join("clientstorage").join("default_v1");
+    let new = profile.join("client-storage-v1");
+    if !old.is_dir() || new.exists() {
+        return;
+    }
+    if let Err(e) = std::fs::rename(&old, &new) {
+        emit(json!({"t": "error", "msg": format!("Website-Daten umziehen: {e}")}));
+        return;
+    }
+    // Leeren Rest (ggf. mit „temporary“) entfernen; Fehler sind hier egal.
+    let _ = std::fs::remove_dir_all(profile.join("clientstorage"));
+}
 
 /// Schreibt ein Ereignis für Yul (eine JSON-Zeile).
 fn emit(v: Value) {
@@ -240,6 +260,19 @@ struct View {
     delegate: Rc<ViewDelegate>,
     mouse: Cell<DevicePoint>,
     modifiers: Cell<ModifiersState>,
+    /// Hängt das Fenster schon in Yuls Fenster? Im AppContainer erst nach `reparented` –
+    /// bis dahin wartet die Lage in `bounds`, sonst bezöge sie sich aufs Hilfsfenster.
+    attached: Cell<bool>,
+    bounds: Cell<Option<(PhysicalPosition<i32>, PhysicalSize<u32>)>>,
+}
+
+impl View {
+    fn apply_bounds(&self) {
+        let Some((pos, size)) = self.bounds.get() else { return };
+        self.window.set_outer_position(pos);
+        let _ = self.window.request_inner_size(size);
+        self.webview.resize(size);
+    }
 }
 
 thread_local! {
@@ -475,7 +508,16 @@ impl ApplicationHandler<UserEvent> for App {
         } else {
             None
         };
-        let opts = Opts { config_dir: profile.clone(), ..Opts::default() };
+        if let Some(p) = profile {
+            migrate_client_storage(p);
+        }
+        // Cookies, localStorage und IndexedDB direkt im Profil (wie früher `config_dir`),
+        // Cache in einem Unterordner. Ohne Profil nimmt Servo temporäre Ordner.
+        let opts = Opts {
+            storage_directory: profile.clone(),
+            cache_directory: profile.as_ref().map(|p| p.join("cache")),
+            ..Opts::default()
+        };
         let servo = ServoBuilder::default()
             .opts(opts)
             .preferences(Preferences::default())
@@ -599,9 +641,15 @@ impl State {
             "bounds" => {
                 let num = |k: &str| cmd[k].as_f64().unwrap_or(0.0);
                 let (w, h) = (num("w").max(1.0) as u32, num("h").max(1.0) as u32);
-                view.window.set_outer_position(PhysicalPosition::new(num("x") as i32, num("y") as i32));
-                let _ = view.window.request_inner_size(PhysicalSize::new(w, h));
-                wv.resize(PhysicalSize::new(w, h));
+                let pos = PhysicalPosition::new(num("x") as i32, num("y") as i32);
+                view.bounds.set(Some((pos, PhysicalSize::new(w, h))));
+                if view.attached.get() {
+                    view.apply_bounds();
+                }
+            },
+            "reparented" => {
+                view.attached.set(true);
+                view.apply_bounds();
             },
             "visible" => {
                 let v = cmd["v"].as_bool().unwrap_or(true);
@@ -789,6 +837,8 @@ impl State {
             delegate,
             mouse: Cell::new(DevicePoint::zero()),
             modifiers: Cell::new(ModifiersState::empty()),
+            attached: Cell::new(anchor.is_none()),
+            bounds: Cell::new(None),
         });
         self.by_window.borrow_mut().insert(window.id(), id);
         self.views.borrow_mut().insert(id, view);

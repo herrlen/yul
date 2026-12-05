@@ -137,11 +137,24 @@ impl ServoHost {
         }
         #[cfg(not(windows))]
         let _ = filters;
+        // Mit niedrigen Rechten kann Servo nichts öffnen, was noch die AppContainer-Freigabe
+        // erbt (siehe `appcontainer::revoke`): Profil und Programmordner (libEGL.dll) → Absturz,
+        // Filter-Cache → Seiten ungefiltert.
+        #[cfg(windows)]
+        if started.is_none() && !no_sandbox {
+            let program = exe.parent().unwrap_or(Path::new("."));
+            for dir in [program, filters, profile].into_iter().filter(|d| d.exists()) {
+                if let Err(e) = crate::appcontainer::revoke(dir) {
+                    log::warn!("AppContainer-Freigabe von {} entfernen: {e:#}", dir.display());
+                }
+            }
+        }
         let (proc, stdin, stdout) = match started {
             Some(s) => s,
             None => spawn_std(
                 exe,
                 &args,
+                profile,
                 #[cfg(windows)]
                 sandbox.as_ref(),
             )?,
@@ -259,13 +272,22 @@ fn write_line(stdin: &Stdin, line: &str) -> bool {
 }
 
 /// Normaler Start; der Prozess kommt sofort ins Job-Objekt, bevor Servo eine Seite lädt.
-fn spawn_std(exe: &Path, args: &[OsString], #[cfg(windows)] job: Option<&crate::job::Job>) -> Result<Started> {
+/// TEMP und Fehlerausgabe (Panics) liegen wie im AppContainer in `profil\tmp` – mit niedrigen
+/// Rechten darf Servo ins normale TEMP nicht schreiben.
+fn spawn_std(exe: &Path, args: &[OsString], profile: &Path, #[cfg(windows)] job: Option<&crate::job::Job>) -> Result<Started> {
+    let tmp = profile.join("tmp");
+    let stderr = std::fs::create_dir_all(&tmp)
+        .and_then(|()| std::fs::File::create(tmp.join("servo-stderr.log")))
+        .map_or_else(|_| Stdio::null(), Stdio::from);
     let mut cmd = Command::new(exe);
     cmd.args(args)
         .current_dir(exe.parent().unwrap_or(Path::new(".")))
+        .env("TEMP", &tmp)
+        .env("TMP", &tmp)
+        .env("RUST_BACKTRACE", "1")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stderr(stderr);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

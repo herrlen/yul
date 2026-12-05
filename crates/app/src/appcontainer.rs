@@ -21,13 +21,13 @@ use windows::Win32::Foundation::{
     CloseHandle, ERROR_SUCCESS, HANDLE, HANDLE_FLAG_INHERIT, HANDLE_FLAGS, HLOCAL, LocalFree, WAIT_OBJECT_0,
 };
 use windows::Win32::Security::Authorization::{
-    ConvertStringSidToSidW, EXPLICIT_ACCESS_W, GRANT_ACCESS, GetNamedSecurityInfoW, SE_FILE_OBJECT,
-    SetEntriesInAclW, SetNamedSecurityInfoW, TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
+    ConvertStringSidToSidW, EXPLICIT_ACCESS_W, GRANT_ACCESS, GetNamedSecurityInfoW, REVOKE_ACCESS,
+    SE_FILE_OBJECT, SetEntriesInAclW, SetNamedSecurityInfoW, TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
 };
 use windows::Win32::Security::Isolation::{CreateAppContainerProfile, DeriveAppContainerSidFromAppContainerName};
 use windows::Win32::Security::{
     ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, DACL_SECURITY_INFORMATION, EqualSid, FreeSid, GetAce, PSECURITY_DESCRIPTOR,
-    PSID, SECURITY_ATTRIBUTES, SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES,
+    NO_INHERITANCE, PSID, SECURITY_ATTRIBUTES, SECURITY_CAPABILITIES, SID_AND_ATTRIBUTES,
     SUB_CONTAINERS_AND_OBJECTS_INHERIT,
 };
 use windows::Win32::Storage::FileSystem::{FILE_ALL_ACCESS, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ};
@@ -155,6 +155,60 @@ fn grant(path: &Path, sid: &Sid, access: Access) -> Result<()> {
                 let _ = LocalFree(Some(HLOCAL(new.cast())));
             }
             res
+        };
+        let _ = LocalFree(Some(HLOCAL(sd.0)));
+        res
+    }
+}
+
+/// Nimmt die Freigabe von `path` für den AppContainer wieder weg (auch die vererbten Einträge
+/// darin) – nur, wenn es eine gibt.
+///
+/// Nötig, bevor Servo mit niedrigen Rechten statt im AppContainer startet: Was die Freigabe
+/// erbt, kann der Prozess nach dem Absenken nicht mehr öffnen (Ordner: `create_dir_all`
+/// meldet `AlreadyExists`; DLLs aus dem Programmordner laden nicht) und Servo stürzt ab.
+/// Woran Windows dabei scheitert, ist unklar; eine Freigabe für „Alle Anwendungspakete“ oder
+/// nur am Ordner selbst stört nicht. Der nächste Start im AppContainer gibt wieder frei.
+pub fn revoke(path: &Path) -> Result<()> {
+    let name = HSTRING::from(NAME);
+    // SAFETY: Name lebt bis nach dem Aufruf; die SID gehört danach `Sid`.
+    let sid = Sid(unsafe { DeriveAppContainerSidFromAppContainerName(&name) }.context("AppContainer-SID")?);
+    let wpath = HSTRING::from(path.as_os_str());
+    let mut dacl: *mut ACL = std::ptr::null_mut();
+    let mut sd = PSECURITY_DESCRIPTOR::default();
+    // SAFETY: wie in `grant`.
+    unsafe {
+        let rc = GetNamedSecurityInfoW(&wpath, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, None, None, Some(&mut dacl), None, &mut sd);
+        if rc != ERROR_SUCCESS {
+            bail!("Rechte von {} lesen: {rc:?}", path.display());
+        }
+        let res = if has_grant(dacl, sid.0, 0) {
+            let entry = EXPLICIT_ACCESS_W {
+                grfAccessMode: REVOKE_ACCESS,
+                grfInheritance: NO_INHERITANCE,
+                Trustee: TRUSTEE_W {
+                    TrusteeForm: TRUSTEE_IS_SID,
+                    TrusteeType: TRUSTEE_IS_UNKNOWN,
+                    ptstrName: PWSTR(sid.0.0.cast()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut new: *mut ACL = std::ptr::null_mut();
+            let rc = SetEntriesInAclW(Some(&[entry]), Some(dacl), &mut new);
+            let res = if rc == ERROR_SUCCESS {
+                // Setzen ohne den Eintrag nimmt auch die vererbten Kopien darunter weg.
+                let rc = SetNamedSecurityInfoW(&wpath, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, None, None, Some(new), None);
+                if rc == ERROR_SUCCESS { Ok(()) } else { Err(anyhow::anyhow!("Rechte von {} setzen: {rc:?}", path.display())) }
+            } else {
+                Err(anyhow::anyhow!("ACL bauen: {rc:?}"))
+            };
+            if !new.is_null() {
+                let _ = LocalFree(Some(HLOCAL(new.cast())));
+            }
+            res
+        } else {
+            Ok(())
         };
         let _ = LocalFree(Some(HLOCAL(sd.0)));
         res

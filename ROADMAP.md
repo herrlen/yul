@@ -31,7 +31,8 @@ Stand: 4. Dezember 2026. Die Phasen 1–6 aus `SPEC.md` sind umgesetzt; hier ste
 
 - [x] Engine B (WebView2, Edge-Sandbox, Updates von Microsoft) ist Standard; Servo nur noch für Domains, die man mit Strg+E gewählt hat. Servo-Prozess startet erst dann.
 - [x] Build-Verweise `D:\yul\servo\ports\yul-host` und `yul-compiler` zeigen wieder auf den Ordner „Yul Browser“ (zeigten noch auf „Lenny Browser“).
-- [ ] Servo-Prozess einschränken (Windows: niedrige Integritätsstufe bzw. AppContainer, Job-Objekt), damit ein Servo-Fehler nicht die vollen Benutzerrechte hat.
+- [x] Servo-Prozess eingeschränkt: niedrige Integritätsstufe (schreibt nur ins eigene Profil, kann andere Programme nicht fernsteuern) und Job-Objekt (keine weiteren Prozesse, endet mit Yul). Getestet: Seiten, DuckDuckGo, Video.
+- [ ] Weiter einschränken: AppContainer (dann auch kein Lesen fremder Dateien) – nur, wenn Servo darin noch zeichnen und Dateien hochladen kann.
 - [ ] Servo regelmäßig neu bauen (Sicherheitskorrekturen kommen nur so in Yul).
 - [ ] Seiten können Yul-Befehle per IPC auslösen (Einstellungen, Engine wechseln, Zusammenfassen) – einschränken.
 - [ ] Pop-ups ohne Nutzerklick öffnen sich im selben Fenster – nur nach echtem Klick zulassen.

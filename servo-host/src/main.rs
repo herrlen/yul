@@ -38,6 +38,8 @@ mod keyutils;
 
 // Dialoge, Auswahllisten, Dateiauswahl, Kontextmenü (native Windows-UI).
 mod controls;
+// Niedrige Integritätsstufe für den ganzen Prozess.
+mod sandbox;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -919,16 +921,33 @@ fn main() {
 
     let mut parent = None;
     let mut profile = None;
+    let mut sandbox = true;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--parent" => parent = args.next().and_then(|v| v.parse::<isize>().ok()).and_then(NonZeroIsize::new),
             "--profile" => profile = args.next().map(PathBuf::from),
+            // Nur zur Fehlersuche: volle Benutzerrechte behalten.
+            "--no-sandbox" => sandbox = false,
             _ => {},
         }
     }
     if let Some(p) = &profile {
         let _ = std::fs::create_dir_all(p);
+    }
+    // Vor allem anderen: ab hier läuft fremder Code nur noch mit niedrigen Rechten.
+    if sandbox {
+        let res = match &profile {
+            Some(p) => sandbox::allow_writes(p),
+            None => Ok(()),
+        }
+        .and_then(|()| sandbox::lower_integrity());
+        match res {
+            Ok(()) => emit(json!({"t": "sandbox", "ok": true})),
+            Err(e) => emit(json!({"t": "sandbox", "ok": false, "msg": e})),
+        }
+    } else {
+        emit(json!({"t": "sandbox", "ok": false, "msg": "abgeschaltet (--no-sandbox)"}));
     }
 
     let event_loop = EventLoop::<UserEvent>::with_user_event().build().expect("Event-Loop");

@@ -58,6 +58,9 @@ pub struct ServoHost {
     /// Zuletzt gesendete Compiler-Einstellungen (nur Änderungen gehen raus).
     compiler_sent: RefCell<String>,
     pool_sent: RefCell<String>,
+    /// Job-Objekt: Servo endet mit Yul und darf keine weiteren Prozesse starten.
+    #[cfg(windows)]
+    _sandbox: Option<crate::job::Job>,
 }
 
 impl ServoHost {
@@ -86,6 +89,15 @@ impl ServoHost {
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
         let mut child = cmd.spawn().with_context(|| format!("{} starten", exe.display()))?;
+        // Sofort nach dem Start, bevor Servo eine Seite lädt.
+        #[cfg(windows)]
+        let sandbox = match crate::job::Job::sandbox().and_then(|j| j.assign(&child).map(|()| j)) {
+            Ok(j) => Some(j),
+            Err(e) => {
+                log::warn!("Servo-Job-Objekt: {e:#}");
+                None
+            }
+        };
         let stdin = child.stdin.take().context("stdin")?;
         let stdout = child.stdout.take().context("stdout")?;
         let alive = Arc::new(AtomicBool::new(true));
@@ -105,6 +117,8 @@ impl ServoHost {
             next_req: Cell::new(1),
             compiler_sent: RefCell::default(),
             pool_sent: RefCell::default(),
+            #[cfg(windows)]
+            _sandbox: sandbox,
         });
         host.send(&json!({"t": "scripts", "list": scripts}));
         log::info!("Servo-Prozess gestartet: {}", exe.display());
@@ -321,6 +335,8 @@ fn read_events(out: impl BufRead, events: &Events, repaint: &egui::Context, jobs
                 }
             }
             "error" => log::error!("Servo [{id}]: {}", text("msg")),
+            "sandbox" if v["ok"].as_bool() == Some(true) => log::info!("Servo: läuft mit niedrigen Rechten"),
+            "sandbox" => log::warn!("Servo: läuft mit vollen Benutzerrechten – {}", text("msg")),
             _ => {}
         }
     }

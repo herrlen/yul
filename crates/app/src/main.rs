@@ -9,6 +9,8 @@ mod compiler_win;
 #[cfg(windows)]
 mod cookies_win;
 mod engine;
+#[cfg(windows)]
+mod job;
 mod keychain;
 mod keys;
 mod private;

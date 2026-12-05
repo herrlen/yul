@@ -17,6 +17,8 @@ use yul_core::AiMode;
 use yul_core::localai::{self, PARTS};
 
 use super::{Overlay, Yul};
+#[cfg(windows)]
+use crate::job::Job;
 
 /// Fortschritt der Einrichtung (vom Download-Thread geschrieben).
 #[derive(Default, Clone)]
@@ -86,8 +88,10 @@ impl LocalServers {
             if self.job.is_none() {
                 self.job = Job::new().map_err(|e| log::warn!("Job-Objekt: {e:#}")).ok();
             }
-            if let Some(job) = &self.job {
-                job.assign(&child);
+            if let Some(job) = &self.job
+                && let Err(e) = job.assign(&child)
+            {
+                log::warn!("Server an Job-Objekt hängen: {e:#}");
             }
         }
         log::info!("Lokales Modell: {s:?}-Server gestartet (PID {})", child.id());
@@ -376,50 +380,5 @@ fn mb(bytes: u64) -> String {
         format!("{:.1} GB", bytes as f64 / 1e9).replace('.', ",")
     } else {
         format!("{} MB", bytes / 1_000_000)
-    }
-}
-
-/// Windows-Job-Objekt: Prozesse darin enden mit Yul.
-#[cfg(windows)]
-struct Job(windows::Win32::Foundation::HANDLE);
-
-#[cfg(windows)]
-impl Job {
-    fn new() -> Result<Self> {
-        use windows::Win32::System::JobObjects::{
-            CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-            JobObjectExtendedLimitInformation, SetInformationJobObject,
-        };
-        // SAFETY: Handle gehört danach dieser Struktur; Info-Struktur lebt bis zum Aufruf.
-        unsafe {
-            let h = CreateJobObjectW(None, None)?;
-            let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-            SetInformationJobObject(
-                h,
-                JobObjectExtendedLimitInformation,
-                std::ptr::from_ref(&info).cast(),
-                size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-            )?;
-            Ok(Self(h))
-        }
-    }
-
-    fn assign(&self, child: &Child) {
-        use std::os::windows::io::AsRawHandle;
-        use windows::Win32::Foundation::HANDLE;
-        use windows::Win32::System::JobObjects::AssignProcessToJobObject;
-        // SAFETY: beide Handles sind gültig, solange `child` und `self` leben.
-        if let Err(e) = unsafe { AssignProcessToJobObject(self.0, HANDLE(child.as_raw_handle())) } {
-            log::warn!("Server an Job-Objekt hängen: {e}");
-        }
-    }
-}
-
-#[cfg(windows)]
-impl Drop for Job {
-    fn drop(&mut self) {
-        // SAFETY: eigenes Handle; schließt den Job und beendet damit die Server.
-        let _ = unsafe { windows::Win32::Foundation::CloseHandle(self.0) };
     }
 }

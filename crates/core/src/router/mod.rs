@@ -1,11 +1,15 @@
 //! Engine-Router (Punkt 1): entscheidet pro Seite, ob Engine A (Servo) oder Engine B
 //! (System-WebView) lädt.
 //!
+//! Standard ist seit v0.1.5 Engine B: Sie läuft in der Sandbox der System-WebView und
+//! bekommt deren Sicherheitsupdates; Servo hat beides (noch) nicht. Servo lädt nur Seiten,
+//! für die man es ausdrücklich gewählt hat.
+//!
 //! Reihenfolge:
-//! 1. Kompat-Liste (`compat.json`, mitgeliefert, optional ergänzt durch eine Datei im Datenordner)
-//! 2. Lernliste: Domains, bei denen schon einmal gewechselt wurde
-//! 3. Standard: Engine A – nach dem Laden prüft [`Health::verdict`], ob die Seite dort
-//!    funktioniert, sonst geht es automatisch auf Engine B
+//! 1. Lernliste: Domains, bei denen schon einmal gewechselt wurde (Strg+E)
+//! 2. Kompat-Liste (`compat.json`) – nur wirksam, solange Engine A Standard ist
+//! 3. Standard ([`DEFAULT_ENGINE`]); bei Engine A prüft nach dem Laden [`Health::verdict`],
+//!    ob die Seite dort funktioniert, sonst geht es automatisch auf Engine B
 //! 4. Manuell: Strg+E wechselt für die aktuelle Seite (und merkt sich das)
 
 use std::collections::HashMap;
@@ -28,6 +32,9 @@ pub const CHECK_AFTER: Duration = Duration::from_millis(1500);
 pub const MAX_JS_ERRORS: u32 = 5;
 
 const BUILTIN_COMPAT: &str = include_str!("compat.json");
+
+/// Engine für alle Seiten ohne Eintrag in der Lernliste.
+pub const DEFAULT_ENGINE: EngineKind = EngineKind::B;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum EngineKind {
@@ -64,7 +71,7 @@ impl EngineKind {
 /// Warum eine Seite in ihrer Engine läuft.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Route {
-    /// Engine A ist Standard.
+    /// Standard-Engine ([`DEFAULT_ENGINE`]).
     Default,
     /// Eintrag der Kompat-Liste.
     Compat(String),
@@ -173,6 +180,7 @@ pub struct Router {
     compat: Vec<String>,
     /// Lernliste: registrierbare Domain → Engine.
     learned: HashMap<String, EngineKind>,
+    default: EngineKind,
 }
 
 impl Router {
@@ -193,7 +201,17 @@ impl Router {
             .into_iter()
             .filter_map(|(site, c)| Some((site, EngineKind::from_letter(c)?)))
             .collect();
-        Self { a_available, compat, learned }
+        Self { a_available, compat, learned, default: DEFAULT_ENGINE }
+    }
+
+    /// Die Engine ohne besondere Regel für die Domain (Kompat-Liste eingerechnet).
+    fn base(&self, host: Option<&str>) -> (EngineKind, Route) {
+        if self.default == EngineKind::A
+            && let Some(d) = host.and_then(|h| self.compat_match(h))
+        {
+            return (EngineKind::B, Route::Compat(d.to_owned()));
+        }
+        (self.default, Route::Default)
     }
 
     pub fn a_available(&self) -> bool {
@@ -220,14 +238,11 @@ impl Router {
         if !self.a_available {
             return (EngineKind::B, Route::NoEngineA);
         }
-        let Some(host) = host_of(url) else { return (EngineKind::A, Route::Default) };
+        let Some(host) = host_of(url) else { return self.base(None) };
         if let Some(kind) = self.learned.get(&site_of_host(&host)) {
             return (*kind, Route::Learned);
         }
-        if let Some(d) = self.compat_match(&host) {
-            return (EngineKind::B, Route::Compat(d.to_owned()));
-        }
-        (EngineKind::A, Route::Default)
+        self.base(Some(host.as_str()))
     }
 
     /// Merkt sich `kind` für die Domain von `url`. Entspricht das ohnehin der Regel
@@ -235,8 +250,7 @@ impl Router {
     pub fn learn(&mut self, store: &Store, url: &str, kind: EngineKind) -> Result<()> {
         let Some(host) = host_of(url) else { return Ok(()) };
         let site = site_of_host(&host);
-        let base = if self.compat_match(&host).is_some() { EngineKind::B } else { EngineKind::A };
-        if kind == base {
+        if kind == self.base(Some(host.as_str())).0 {
             self.learned.remove(&site);
             store.set_engine_site(&site, None)
         } else {
@@ -274,8 +288,25 @@ mod tests {
     }
 
     #[test]
+    fn engine_b_is_default_servo_only_on_request() {
+        let (mut r, store) = router();
+        assert_eq!(r.choose("https://example.org/"), (EngineKind::B, Route::Default));
+        assert_eq!(r.choose("file:///C:/x.html"), (EngineKind::B, Route::Default));
+        // Strg+E auf Servo: nur diese Domain lädt dort, auch nach Neustart.
+        r.learn(&store, "https://www.example.org/a", EngineKind::A).unwrap();
+        assert_eq!(r.choose("https://shop.example.org/"), (EngineKind::A, Route::Learned));
+        assert_eq!(r.choose("https://example.net/").0, EngineKind::B);
+        assert_eq!(Router::new(true, &store, None).choose("https://example.org/").0, EngineKind::A);
+        // Zurück auf B = Eintrag weg.
+        r.learn(&store, "https://example.org/", EngineKind::B).unwrap();
+        assert!(r.learned().is_empty());
+    }
+
+    /// Mit Servo als Standard (bis v0.1.4) greift die Kompat-Liste.
+    #[test]
     fn order_compat_learned_default() {
         let (mut r, store) = router();
+        r.default = EngineKind::A;
         assert_eq!(r.choose("https://example.org/").0, EngineKind::A);
         assert_eq!(
             r.choose("https://docs.google.com/document/d/1").1,
@@ -294,7 +325,8 @@ mod tests {
         assert_eq!(r.choose("https://www.netflix.com/").0, EngineKind::A);
 
         // Bleibt nach Neustart erhalten.
-        let r2 = Router::new(true, &store, None);
+        let mut r2 = Router::new(true, &store, None);
+        r2.default = EngineKind::A;
         assert_eq!(r2.choose("https://example.org/").0, EngineKind::B);
         assert_eq!(r2.learned().len(), 2);
 
@@ -315,9 +347,11 @@ mod tests {
     #[test]
     fn extra_compat_file() {
         let store = Store::open_in_memory().unwrap();
-        let r = Router::new(true, &store, Some(r#"{"engine_b": ["Example.ORG."]}"#));
+        let mut r = Router::new(true, &store, Some(r#"{"engine_b": ["Example.ORG."]}"#));
+        r.default = EngineKind::A;
         assert_eq!(r.choose("https://a.example.org/").0, EngineKind::B);
-        let broken = Router::new(true, &store, Some("kaputt"));
+        let mut broken = Router::new(true, &store, Some("kaputt"));
+        broken.default = EngineKind::A;
         assert_eq!(broken.choose("https://a.example.org/").0, EngineKind::A);
     }
 

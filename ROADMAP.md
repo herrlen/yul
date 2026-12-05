@@ -27,6 +27,17 @@ Stand: 4. Dezember 2026. Die Phasen 1–6 aus `SPEC.md` sind umgesetzt; hier ste
 - [ ] Servo lädt Seiten nach dem ersten Inhalt langsamer fertig als WebView2 – Ursache in Servo offen.
 - Verworfen: Vorverbindung beim Tippen (DNS 0–18 ms, Verbindung + TLS ~70–90 ms, höchstens ~0,1 s Gewinn).
 
+## Sicherheit (Durchsicht am 5. Dezember 2026)
+
+- [x] Engine B (WebView2, Edge-Sandbox, Updates von Microsoft) ist Standard; Servo nur noch für Domains, die man mit Strg+E gewählt hat. Servo-Prozess startet erst dann.
+- [x] Build-Verweise `D:\yul\servo\ports\yul-host` und `yul-compiler` zeigen wieder auf den Ordner „Yul Browser“ (zeigten noch auf „Lenny Browser“).
+- [ ] Servo-Prozess einschränken (Windows: niedrige Integritätsstufe bzw. AppContainer, Job-Objekt), damit ein Servo-Fehler nicht die vollen Benutzerrechte hat.
+- [ ] Servo regelmäßig neu bauen (Sicherheitskorrekturen kommen nur so in Yul).
+- [ ] Seiten können Yul-Befehle per IPC auslösen (Einstellungen, Engine wechseln, Zusammenfassen) – einschränken.
+- [ ] Pop-ups ohne Nutzerklick öffnen sich im selben Fenster – nur nach echtem Klick zulassen.
+- [ ] Prüfen, wie Servo TLS-Zertifikate prüft.
+- [ ] Sicherungskopie des Update-Signaturschlüssels (`%USERPROFILE%\.yul-release`) – Aufgabe des Nutzers.
+
 ## Allgemein
 
 - [ ] Messziele aus SPEC §4 nachprüfen (Kaltstart < 400 ms, RAM < 120 MB, Prerender-Hit-Rate)

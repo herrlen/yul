@@ -14,7 +14,7 @@ anyhow.workspace = true
 log.workspace = true
 env_logger = "0.11"
 directories = "6"
-eframe = { version = "0.38", default-features = false, features = ["wgpu", "default_fonts", "clipboard"] }
+eframe = { version = "0.38", default-features = false, features = ["wgpu", "default_fonts", "clipboard", "accesskit"] }
 egui = "0.38"
 wry = "0.58"
 base64 = "0.22"

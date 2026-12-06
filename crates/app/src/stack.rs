@@ -311,6 +311,8 @@ impl Stack {
             .desired_width(420.0)
             .margin(egui::vec2(10.0, 6.0));
         let resp = ui.add(edit);
+        // Bildschirmleser: Name des Felds (der Platzhaltertext zählt nicht).
+        ui.ctx().accesskit_node_builder(resp.id, |node| node.set_label("Stapel durchsuchen"));
         if !resp.has_focus() {
             resp.request_focus();
         }

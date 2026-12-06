@@ -1662,6 +1662,8 @@ impl Yul {
                 edit.show(ui)
             }).inner;
             let resp = out.response;
+            // Bildschirmleser: Das Feld braucht einen Namen (der Platzhaltertext zählt nicht).
+            ui.ctx().accesskit_node_builder(resp.id, |node| node.set_label("Adresse oder Suche"));
 
             if self.editing && !resp.has_focus() && self.select_all_pending {
                 resp.request_focus();
@@ -1694,8 +1696,7 @@ impl Yul {
             }
             if let Some(v) = &update_ready {
                 let label = theme::badge(" Update ", theme::GOOD);
-                if ui
-                    .add(egui::Label::new(label).sense(egui::Sense::click()))
+                if as_button(ui.add(egui::Label::new(label).sense(egui::Sense::click())), "Update: neu starten")
                     .on_hover_text(format!("Yul {v} ist geladen – klicken zum Neustarten (sonst beim nächsten Start)"))
                     .clicked()
                 {
@@ -1705,8 +1706,7 @@ impl Yul {
             }
             let stack_open = matches!(self.overlay, Overlay::Stack(_));
             let stack = if stack_open { theme::badge(" Stapel ", theme::ACCENT) } else { RichText::new(" Stapel ").monospace().color(theme::TEXT) };
-            if ui
-                .add(egui::Label::new(stack).sense(egui::Sense::click()))
+            if as_button(ui.add(egui::Label::new(stack).sense(egui::Sense::click())), "Stapel")
                 .on_hover_text("Geparkte Seiten (Strg+K)")
                 .clicked()
             {
@@ -1840,7 +1840,9 @@ impl Yul {
             }
         };
         let label = theme::badge(format!(" {letter} "), color).strong();
-        ui.add(egui::Label::new(label).sense(egui::Sense::click())).on_hover_text(tip).clicked()
+        as_button(ui.add(egui::Label::new(label).sense(egui::Sense::click())), &format!("Engine {letter}"))
+            .on_hover_text(tip)
+            .clicked()
     }
 
     /// Schild mit der Zahl blockierter Requests. Klick = „Diese Seite vollständig laden“.
@@ -1884,7 +1886,9 @@ impl Yul {
         let label = theme::badge(format!(" Filter {text} "), color);
         let clickable = c.enabled && p.site.is_some();
         drop(c);
-        let r = ui.add(egui::Label::new(label).sense(egui::Sense::click())).on_hover_text(tip);
+        let r = ui.add(egui::Label::new(label).sense(egui::Sense::click()));
+        let r = if clickable { as_button(r, &format!("Filter {text}")) } else { r };
+        let r = r.on_hover_text(tip);
         clickable && r.clicked()
     }
 
@@ -1976,21 +1980,23 @@ impl Yul {
                 });
                 ui.end_row();
 
-                ui.label("Suchmaschine");
+                let label = ui.label("Suchmaschine").id;
                 ui.add(
                     egui::TextEdit::singleline(&mut draft.search_template)
                         .desired_width(420.0)
                         .hint_text(yul_core::settings::DEFAULT_SEARCH),
                 )
+                .labelled_by(label)
                 .on_hover_text("{} wird durch die Suchanfrage ersetzt");
                 ui.end_row();
 
-                ui.label("Startseite");
+                let label = ui.label("Startseite").id;
                 ui.add(
                     egui::TextEdit::singleline(&mut draft.homepage)
                         .desired_width(420.0)
                         .hint_text("leer = leere Seite"),
-                );
+                )
+                .labelled_by(label);
                 ui.end_row();
 
                 ui.label("");
@@ -2023,12 +2029,13 @@ impl Yul {
                     );
                     ui.end_row();
 
-                    ui.label("Lokal: Endpunkt");
+                    let label = ui.label("Lokal: Endpunkt").id;
                     ui.add(
                         egui::TextEdit::singleline(&mut draft.ai_local_url)
                             .desired_width(420.0)
                             .hint_text(yul_core::ai::DEFAULT_LOCAL_URL),
                     )
+                    .labelled_by(label)
                     .on_hover_text("OpenAI-kompatibel, nur localhost/127.0.0.1. Ollama: http://127.0.0.1:11434/v1, LM Studio: http://127.0.0.1:1234/v1");
                     ui.end_row();
                     if !yul_core::ai::is_local_endpoint(&draft.ai_local_url) {
@@ -2037,12 +2044,13 @@ impl Yul {
                         ui.end_row();
                     }
 
-                    ui.label("Lokal: Modell");
+                    let label = ui.label("Lokal: Modell").id;
                     ui.add(
                         egui::TextEdit::singleline(&mut draft.ai_local_model)
                             .desired_width(420.0)
                             .hint_text("leer = erstes verfügbare Modell, z. B. qwen3:4b"),
-                    );
+                    )
+                    .labelled_by(label);
                     ui.end_row();
 
                     ui.label("");
@@ -2059,40 +2067,44 @@ impl Yul {
                     });
                     ui.end_row();
 
-                    ui.label("Web: Endpunkt");
+                    let label = ui.label("Web: Endpunkt").id;
                     ui.add(
                         egui::TextEdit::singleline(&mut draft.ai_web_url)
                             .desired_width(420.0)
                             .hint_text("https://api.anbieter.example/v1"),
                     )
+                    .labelled_by(label)
                     .on_hover_text("OpenAI-kompatibel (Cloud-API oder eigener GPU-Server)");
                     ui.end_row();
 
-                    ui.label("Web: Modell");
+                    let label = ui.label("Web: Modell").id;
                     ui.add(
                         egui::TextEdit::singleline(&mut draft.ai_web_model)
                             .desired_width(420.0)
                             .hint_text("leer = erstes verfügbare Modell"),
-                    );
+                    )
+                    .labelled_by(label);
                     ui.end_row();
 
-                    ui.label("Embedding-Modell");
+                    let label = ui.label("Embedding-Modell").id;
                     ui.add(
                         egui::TextEdit::singleline(&mut draft.ai_embed_model)
                             .desired_width(420.0)
                             .hint_text("leer = Chat-Modell, z. B. nomic-embed-text"),
                     )
+                    .labelled_by(label)
                     .on_hover_text("Für die Stapel-Suche in natürlicher Sprache. Ohne KI sucht der Stapel im Volltext.");
                     ui.end_row();
 
-                    ui.label("Web: API-Key");
+                    let label = ui.label("Web: API-Key").id;
                     ui.horizontal(|ui| {
                         ui.add(
                             egui::TextEdit::singleline(&mut self.ai_key_input)
                                 .password(true)
                                 .desired_width(300.0)
                                 .hint_text(if self.ai_key_saved { "gespeichert – leer lassen = behalten" } else { "nicht gesetzt" }),
-                        );
+                        )
+                        .labelled_by(label);
                         if self.ai_key_saved && ui.button("Löschen").clicked() {
                             action = Some("delete_ai_key");
                         }
@@ -2105,13 +2117,14 @@ impl Yul {
                     });
                     ui.end_row();
 
-                    ui.label("Gesperrte Domains");
+                    let label = ui.label("Gesperrte Domains").id;
                     ui.add(
                         egui::TextEdit::multiline(&mut draft.ai_blocked)
                             .desired_width(420.0)
                             .desired_rows(5)
                             .font(egui::TextStyle::Monospace),
                     )
+                    .labelled_by(label)
                     .on_hover_text("Eine Domain pro Zeile (gilt auch für Subdomains), # = Kommentar. Dort ist die KI nie aktiv, auch nicht lokal.");
                     ui.end_row();
                 }
@@ -2127,9 +2140,10 @@ impl Yul {
                 });
                 ui.end_row();
 
-                ui.label("Vorladen");
+                let label = ui.label("Vorladen").id;
                 ui.horizontal(|ui| {
-                    ui.add(egui::Slider::new(&mut draft.prerender_pool, 0..=yul_core::predict::MAX_POOL));
+                    ui.add(egui::Slider::new(&mut draft.prerender_pool, 0..=yul_core::predict::MAX_POOL))
+                        .labelled_by(label);
                     ui.label(
                         RichText::new("Seiten, die wahrscheinlich als Nächstes kommen, unsichtbar vorladen (0 = aus)")
                             .weak(),
@@ -2826,9 +2840,25 @@ enum Icon {
     Menu,
 }
 
+/// Für Bildschirmleser (UI Automation über AccessKit): dieses Element ist ein Knopf mit
+/// diesem Namen. Die Schilder der Leiste sind klickbare Labels und hießen sonst „Text“.
+fn as_button(resp: egui::Response, name: &str) -> egui::Response {
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+    resp
+}
+
 /// Knopf mit selbst gezeichnetem Symbol – unabhängig davon, welche Zeichen die Schrift kennt.
 fn icon_button(ui: &mut egui::Ui, icon: Icon, active: bool) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(ICON_SIZE, ICON_SIZE), egui::Sense::click());
+    let resp = as_button(
+        resp,
+        match icon {
+            Icon::Back => "Zurück",
+            Icon::Forward => "Vor",
+            Icon::Plus => "Neue Seite",
+            Icon::Menu => "Menü",
+        },
+    );
     // Orangener Rahmen; überfahren dunkel-orange gefüllt, aktiv (Menü offen) voll orange.
     let (fill, color) = if active {
         (theme::ACCENT, Color32::BLACK)
@@ -2874,12 +2904,12 @@ fn ai_switch(ui: &mut egui::Ui, settings: &Settings) -> bool {
         AiMode::Web => "KI Web – Anfragen gehen an den eingestellten Endpunkt. Klick: Aus",
     };
     // Gleicher Stil wie „Stapel“ und „Filter“, damit alle Schilder gleich gut lesbar sind.
-    let text = match settings.ai_mode {
-        AiMode::Off => theme::badge_off(" KI aus "),
-        AiMode::Local => theme::badge(" KI lokal ", theme::GOOD),
-        AiMode::Web => theme::badge(" KI Web ", theme::INFO),
+    let (text, name) = match settings.ai_mode {
+        AiMode::Off => (theme::badge_off(" KI aus "), "KI aus"),
+        AiMode::Local => (theme::badge(" KI lokal ", theme::GOOD), "KI lokal"),
+        AiMode::Web => (theme::badge(" KI Web ", theme::INFO), "KI Web"),
     };
-    ui.add(egui::Label::new(text).sense(egui::Sense::click()))
+    as_button(ui.add(egui::Label::new(text).sense(egui::Sense::click())), name)
         .on_hover_text(format!("{tip}\nStrg+J: Seite zusammenfassen · ? in der Omnibox: Frage zur Seite"))
         .clicked()
 }

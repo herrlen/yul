@@ -12,6 +12,7 @@ Yul hieß bis Dezember 2026 **Lenny**. Beim ersten Start übernimmt Yul ein alte
 - Engine B: System-WebView über `wry` (WebView2), als Kindfenster eingebettet
 - SQLite (`rusqlite`, gebündelt): Verlauf, Einstellungen, Ausnahmen in `%LOCALAPPDATA%\Yul\data\yul.db`
 - Einstellungen (`Strg+,`), Debug-Panel (`Strg+Shift+D`)
+- Bildschirmleser: eframe mit `accesskit` – Leiste, Menü, Einstellungen, Stapel und KI-Fenster sind über UI Automation (Windows) bzw. NSAccessibility (Mac) lesbar und bedienbar. Selbst gezeichnete Knöpfe und klickbare Schilder melden sich als Knopf mit Namen (`as_button`), Eingabefelder tragen den Namen ihrer Beschriftung (`labelled_by`). Kostet keinen messbaren Start (174–199 ms gegenüber 192–255 ms ohne), exe +370 KB. Auch für Tests nützlich: Über UI Automation lassen sich Knöpfe auslösen und Felder setzen (simulierte Mausklicks erreichen das egui-Fenster nicht).
 
 ### Phase 2: Seiten-Compiler
 - **Stufe 1 – Netzwerk-Filter:** EasyList, EasyPrivacy, EasyList Cookie List (Nachfolger von Fanboy Cookie Monster), EasyList Germany und eine eigene Yul-Liste. Die Listen werden zur Laufzeit geladen, mit `adblock` (Brave) kompiliert und als Engine-Cache gespeichert (ca. 168.000 Regeln: Kompilieren ca. 120 ms, Laden aus dem Cache ca. 5 ms). Aktualisierung 1× täglich im Hintergrund oder per Knopf in den Einstellungen. Unter Windows greift `WebResourceRequested` für alle Requests, auch aus iframes und Workern. Die Seite selbst wird nie blockiert.

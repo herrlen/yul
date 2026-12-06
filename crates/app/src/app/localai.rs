@@ -231,8 +231,8 @@ impl Yul {
             }
             None => {
                 ui.horizontal(|ui| {
-                    ui.label("Ordner");
-                    ui.add(egui::TextEdit::singleline(&mut view.dir).desired_width(460.0));
+                    let label = ui.label("Ordner").id;
+                    ui.add(egui::TextEdit::singleline(&mut view.dir).desired_width(460.0)).labelled_by(label);
                 });
                 let dir = PathBuf::from(view.dir.trim());
                 let need = localai::space_needed(&dir);
@@ -279,7 +279,8 @@ impl Yul {
                 } else {
                     ui.label(&p.step);
                     let frac = if p.total > 0 { p.done as f32 / p.total as f32 } else { 0.0 };
-                    ui.add(egui::ProgressBar::new(frac).show_percentage().desired_width(460.0));
+                    let bar = ui.add(egui::ProgressBar::new(frac).show_percentage().desired_width(460.0));
+                    ui.ctx().accesskit_node_builder(bar.id, |node| node.set_label("Fortschritt der Einrichtung"));
                     ui.label(RichText::new(format!("{} von {}", mb(p.done), mb(p.total))).small().weak());
                     ui.label(RichText::new("Das Fenster darf geschlossen werden – der Download läuft weiter.").small().weak());
                     if ui.button("Download abbrechen").clicked() {

@@ -309,6 +309,8 @@ impl Yul {
         let private = settings.private_mode;
         // Reste abgestürzter Inkognito-Sitzungen weg, egal in welchem Modus Yul jetzt startet.
         crate::private::remove_stale(&data_dir);
+        #[cfg(target_os = "macos")]
+        crate::private::mac::init(private);
         let (store, web_dir) = if private {
             // Gespeicherte Daten aus Sitzungen ohne Inkognito bleiben liegen, werden aber nicht
             // benutzt – auch nicht die zuletzt geöffnete Seite.
@@ -2620,18 +2622,15 @@ impl Yul {
     /// Inkognito: alle Ansichten schließen, dann die Website-Daten dieser Sitzung löschen.
     /// Die Datenbank liegt nur im Arbeitsspeicher und verschwindet mit dem Prozess.
     fn end_private_session(&mut self) {
-        // Auf dem Mac gibt es kein eigenes WebView-Profil je Ordner: Daten dort löschen.
-        #[cfg(not(windows))]
-        if let Some(p) = self.active_page()
-            && let Err(e) = p.engine.clear_browsing_data()
-        {
-            log::warn!("Inkognito: Website-Daten löschen: {e:#}");
-        }
         self.pool.borrow_mut().clear();
         self.pages.clear();
         self.servo = None;
         self.web_context = None;
         self.web_context_a = None;
+        // Mac: WebKit-Speicher der Sitzung (erst jetzt, ohne Ansichten, lässt er sich löschen).
+        // Der normale Speicher bleibt unberührt.
+        #[cfg(target_os = "macos")]
+        crate::private::mac::remove_session();
         self.snap_files = None;
         if crate::private::remove(&self.web_dir, Duration::from_secs(3)) {
             log::info!("Inkognito: Website-Daten dieser Sitzung gelöscht");

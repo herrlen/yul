@@ -8,7 +8,7 @@ Stand: 6. Dezember 2026. Die Phasen 1–6 aus `SPEC.md` sind umgesetzt; hier ste
 - [x] **Menü „☰“** rechts in der Leiste: Neue Seite, Stapel, Einstellungen, Inkognito an/aus.
 - [x] **Zurück / Vor** als Knöpfe links neben der Adressleiste.
 - [x] **„+“-Knopf** und Strg+T: neue leere Seite, die bisherige wandert in den Stapel (keine echten Tabs, passt zu SPEC Punkt 4).
-- [ ] Mac: Inkognito trennt die Website-Daten noch nicht vom normalen Profil (WKWebView kennt keinen Datenordner) – Yul löscht sie dort nur beim Beenden. Sauber wäre ein gemeinsamer nicht-persistenter `WKWebsiteDataStore`.
+- [ ] Mac: Inkognito trennt die Website-Daten vom normalen Profil – gebaut am 6. Dezember 2026 (`private::mac`), auf dem Mac noch ungetestet. Vorher nutzte Inkognito den normalen WebKit-Speicher und löschte beim Beenden **alle** Website-Daten, auch die Logins aus dem normalen Modus. Jetzt ab macOS 14 ein eigener WebKit-Speicher je Sitzung, den alle Ansichten teilen (Logins gelten auch im Stapel und beim Vorladen); beim Beenden gelöscht, Reste abgestürzter Sitzungen beim nächsten Start. macOS 11–13: flüchtiger Speicher je Ansicht (ein gemeinsamer geht dort mit wry nicht) – Logins gelten nur in der Ansicht, in der man sich angemeldet hat. Zu prüfen am Mac: Login im normalen Modus → Inkognito an → nicht eingeloggt; Login in Inkognito → Yul beenden → Inkognito aus → normaler Login noch da.
 - ~~Seitenleiste mit Verlauf~~ – gestrichen am 4. Dezember 2026, ersetzt durch Inkognito als Standard.
 
 ## Mac (siehe `.github/workflows/mac.yml`)

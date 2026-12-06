@@ -531,6 +531,17 @@ impl WebEngine {
             .with_focused(url.is_some() && visible);
         #[cfg(not(windows))]
         let builder = builder.with_new_window_req_handler(on_new_window);
+        // Mac-Inkognito: eigener WebKit-Speicher statt des normalen (siehe `private::mac`).
+        #[cfg(target_os = "macos")]
+        let builder = {
+            use crate::private::mac::{store, Store};
+            use wry::WebViewBuilderExtDarwin;
+            match store() {
+                Store::Default => builder,
+                Store::Session(id) => builder.with_data_store_identifier(id),
+                Store::Ephemeral => builder.with_incognito(true),
+            }
+        };
 
         let builder = match url {
             Some(url) => builder.with_url(url),

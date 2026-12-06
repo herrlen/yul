@@ -122,6 +122,7 @@ impl ServoHost {
                 None
             }
         };
+        #[cfg_attr(not(windows), allow(unused_mut))]
         let mut started = None;
         // Standard: AppContainer. Klappt der Start nicht (oder ist er per
         // `YUL_SERVO_NO_APPCONTAINER` abgeschaltet), senkt Servo sich selbst auf niedrige Rechte.
@@ -430,6 +431,7 @@ impl Drop for ServoView {
 }
 
 /// Kopien hochgeladener Dateien, relativ zum Servo-Profil.
+#[cfg(windows)]
 const UPLOADS: &str = "tmp/uploads";
 /// Mehr kopiert Yul für einen Upload nicht (z. B. versehentlich ein riesiger Ordner).
 const UPLOAD_LIMIT: u64 = 2 << 30;

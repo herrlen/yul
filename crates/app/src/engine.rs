@@ -755,4 +755,4 @@ impl WebEngine {
 
 /// Leere Startseite – lädt sofort, passt zum dunklen Yul-Design.
 const BLANK_PAGE: &str = "<!doctype html><meta charset=utf-8><title>Yul</title>\
-<style>html{background:#1b1b1b;color-scheme:dark}</style>";
+<style>html{background:#000;color-scheme:dark}</style>";

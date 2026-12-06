@@ -22,6 +22,7 @@ mod snapshot_mac;
 #[cfg(windows)]
 mod snapshot_win;
 mod stack;
+mod theme;
 mod updater;
 
 use std::time::Instant;

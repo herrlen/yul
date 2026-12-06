@@ -34,6 +34,7 @@ use prerender::{Adopt, PoolStats, Prerender, Signals};
 use crate::keys::{self, Action};
 use crate::servo_host::ServoHost;
 use crate::stack::{self, Stack, StackAction};
+use crate::theme;
 use crate::updater::Updater;
 
 const BAR_HEIGHT: f32 = 40.0;
@@ -45,8 +46,6 @@ const MENU_WIDTH: f32 = 300.0;
 const MENU_ITEM_HEIGHT: f32 = 30.0;
 const MENU_ITEMS: usize = 4;
 const MENU_PADDING: f32 = 4.0;
-/// Farbe des Inkognito-Schilds.
-const PRIVATE_COLOR: Color32 = Color32::from_rgb(120, 80, 200);
 
 /// Eintrag im Menü „☰“.
 enum MenuPick {
@@ -324,7 +323,7 @@ impl Yul {
         } else {
             (open_db(), data_dir.clone())
         };
-        setup_style(&cc.egui_ctx);
+        theme::apply(&cc.egui_ctx);
 
         let (events_tx, events_rx) = mpsc::channel();
 
@@ -1690,7 +1689,7 @@ impl Yul {
                 self.run_action(Action::NewPage);
             }
             if let Some(v) = &update_ready {
-                let label = RichText::new(" Update ").monospace().color(Color32::BLACK).background_color(Color32::from_rgb(80, 190, 120));
+                let label = theme::badge(" Update ", theme::GOOD);
                 if ui
                     .add(egui::Label::new(label).sense(egui::Sense::click()))
                     .on_hover_text(format!("Yul {v} ist geladen – klicken zum Neustarten (sonst beim nächsten Start)"))
@@ -1701,8 +1700,7 @@ impl Yul {
                 }
             }
             let stack_open = matches!(self.overlay, Overlay::Stack(_));
-            let stack = RichText::new(" Stapel ").monospace().color(if stack_open { Color32::BLACK } else { Color32::LIGHT_GRAY });
-            let stack = if stack_open { stack.background_color(Color32::from_rgb(90, 160, 255)) } else { stack };
+            let stack = if stack_open { theme::badge(" Stapel ", theme::ACCENT) } else { RichText::new(" Stapel ").monospace().color(theme::TEXT) };
             if ui
                 .add(egui::Label::new(stack).sense(egui::Sense::click()))
                 .on_hover_text("Geparkte Seiten (Strg+K)")
@@ -1731,7 +1729,7 @@ impl Yul {
                 }
             }
             if self.private {
-                let label = RichText::new(" privat ").monospace().color(Color32::WHITE).background_color(PRIVATE_COLOR);
+                let label = theme::badge(" privat ", theme::ACCENT);
                 ui.add(egui::Label::new(label).sense(egui::Sense::hover())).on_hover_text(
                     "Inkognito: Verlauf, Stapel, Cookies und Logins werden beim Beenden gelöscht.\n\
                      Abschalten im Menü ☰ oder in den Einstellungen.",
@@ -1821,7 +1819,7 @@ impl Yul {
     /// Schild „A“/„B“ der sichtbaren Seite. Klick = Engine wechseln (wie Strg+E).
     fn engine_badge(&self, ui: &mut egui::Ui) -> bool {
         let (letter, color, tip) = match self.active_page() {
-            None => ('B', Color32::GRAY, "Engine wird gestartet …".to_owned()),
+            None => ('B', theme::TEXT_WEAK, "Engine wird gestartet …".to_owned()),
             Some(p) => {
                 let kind = p.engine.kind;
                 let name = match kind {
@@ -1829,15 +1827,15 @@ impl Yul {
                     EngineKind::A => "Engine A – Platzhalter für Servo (eigenes WebView2-Profil)",
                     EngineKind::B => "Engine B – Edge-WebView (für Seiten, die in Servo nicht laufen)",
                 };
-                let color = match (&p.route, kind) {
-                    (Route::Fallback(_), _) => Color32::from_rgb(230, 170, 60),
-                    (_, EngineKind::A) => Color32::from_rgb(80, 190, 120),
-                    (_, EngineKind::B) => Color32::from_rgb(90, 160, 255),
+                // Engine-Anzeige ist eine Information (Blau); Rückfall auf die andere Engine Orange.
+                let color = match &p.route {
+                    Route::Fallback(_) => theme::ACCENT,
+                    _ => theme::INFO,
                 };
                 (kind.letter(), color, format!("{name}\n{}\n\nKlick oder Strg+E: Engine wechseln", p.route.describe()))
             }
         };
-        let label = RichText::new(format!(" {letter} ")).monospace().strong().color(Color32::BLACK).background_color(color);
+        let label = theme::badge(format!(" {letter} "), color).strong();
         ui.add(egui::Label::new(label).sense(egui::Sense::click())).on_hover_text(tip).clicked()
     }
 
@@ -1846,11 +1844,12 @@ impl Yul {
         let c = self.compiler.borrow();
         let p = c.page();
         let (text, color, tip) = if !c.enabled {
-            ("aus".to_owned(), Color32::GRAY, "Seiten-Compiler ist in den Einstellungen abgeschaltet.".to_owned())
+            ("aus".to_owned(), theme::TEXT_WEAK, "Seiten-Compiler ist in den Einstellungen abgeschaltet.".to_owned())
         } else if p.full_load {
             (
+                // Schutz für diese Seite abgeschaltet: Vorsicht.
                 "voll".to_owned(),
-                Color32::from_rgb(230, 170, 60),
+                theme::DANGER,
                 format!(
                     "{} wird vollständig geladen (kein Filter, kein Budget).\nKlick: Seiten-Compiler wieder einschalten.",
                     p.site.as_deref().unwrap_or("Diese Seite")
@@ -1876,9 +1875,9 @@ impl Yul {
                 tip += "\n(Filterlisten werden noch geladen)";
             }
             tip += "\n\nKlick: Diese Seite vollständig laden";
-            (p.blocked().to_string(), Color32::from_rgb(80, 190, 120), tip)
+            (p.blocked().to_string(), theme::GOOD, tip)
         };
-        let label = RichText::new(format!(" Filter {text} ")).monospace().color(Color32::BLACK).background_color(color);
+        let label = theme::badge(format!(" Filter {text} "), color);
         let clickable = c.enabled && p.site.is_some();
         drop(c);
         let r = ui.add(egui::Label::new(label).sense(egui::Sense::click())).on_hover_text(tip);
@@ -2030,7 +2029,7 @@ impl Yul {
                     ui.end_row();
                     if !yul_core::ai::is_local_endpoint(&draft.ai_local_url) {
                         ui.label("");
-                        ui.colored_label(Color32::LIGHT_RED, "Nur Adressen auf diesem Rechner (localhost, 127.0.0.1).");
+                        ui.colored_label(theme::DANGER, "Nur Adressen auf diesem Rechner (localhost, 127.0.0.1).");
                         ui.end_row();
                     }
 
@@ -2481,7 +2480,7 @@ impl Yul {
         drop(c);
         if let Some(e) = &self.engine_error {
             ui.add_space(12.0);
-            ui.colored_label(Color32::LIGHT_RED, format!("Engine-Fehler: {e}"));
+            ui.colored_label(theme::DANGER, format!("Engine-Fehler: {e}"));
         }
         ui.add_space(16.0);
         ui.strong("Engine A");
@@ -2518,7 +2517,7 @@ impl Yul {
         painter.image(r.texture.id(), img, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
         let badge = egui::Rect::from_min_size(rect.right_top() + egui::vec2(-96.0, 8.0), egui::vec2(88.0, 22.0));
         painter.rect_filled(badge, 4.0, Color32::from_black_alpha(170));
-        painter.text(badge.center(), egui::Align2::CENTER_CENTER, "lädt …", egui::FontId::proportional(12.0), Color32::LIGHT_GRAY);
+        painter.text(badge.center(), egui::Align2::CENTER_CENTER, "lädt …", egui::FontId::proportional(12.0), theme::TEXT);
         if !r.shown {
             r.shown = true;
             if r.startup {
@@ -2650,7 +2649,7 @@ impl eframe::App for Yul {
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        let page_bg = ui.visuals().extreme_bg_color;
+        let page_bg = theme::BG;
         self.frames += 1;
         if self.frames == 2 {
             self.prepare_startup_reveal();
@@ -2703,9 +2702,13 @@ impl eframe::App for Yul {
         }
         self.window_focused = focused;
 
-        egui::Panel::top("bar")
+        let bar = egui::Panel::top("bar")
             .exact_size(BAR_HEIGHT)
+            .show_separator_line(false)
             .show(ui, |ui| self.bar_ui(ui));
+        // Orangene Linie trennt Leiste und Seite.
+        let r = bar.response.rect;
+        ui.painter().hline(r.x_range(), r.bottom() - 0.5, egui::Stroke::new(1.0, theme::ACCENT));
 
         let suggestions_h = if self.editing && !self.suggestions.is_empty() {
             self.suggestions.len() as f32 * (SUGGESTION_HEIGHT + 2.0) + 8.0
@@ -2736,7 +2739,7 @@ impl eframe::App for Yul {
                 } else if !self.engine_ready() && self.reveal.is_none() {
                     ui.centered_and_justified(|ui| match &self.engine_error {
                         Some(e) => {
-                            ui.colored_label(Color32::LIGHT_RED, format!(
+                            ui.colored_label(theme::DANGER, format!(
                                 "Die System-WebView konnte nicht gestartet werden.\n{e}\n\n\
                                  Unter Windows wird die Microsoft-WebView2-Runtime benötigt."
                             ));
@@ -2822,11 +2825,17 @@ enum Icon {
 /// Knopf mit selbst gezeichnetem Symbol – unabhängig davon, welche Zeichen die Schrift kennt.
 fn icon_button(ui: &mut egui::Ui, icon: Icon, active: bool) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(ICON_SIZE, ICON_SIZE), egui::Sense::click());
-    let visuals = ui.style().interact_selectable(&resp, active);
-    if resp.hovered() || active {
-        ui.painter().rect_filled(rect, 4.0, visuals.weak_bg_fill);
-    }
-    let color = if resp.hovered() || active { visuals.fg_stroke.color } else { Color32::LIGHT_GRAY };
+    // Orangener Rahmen; überfahren dunkel-orange gefüllt, aktiv (Menü offen) voll orange.
+    let (fill, color) = if active {
+        (theme::ACCENT, Color32::BLACK)
+    } else if resp.hovered() {
+        (theme::ACCENT_DARK, Color32::WHITE)
+    } else {
+        (Color32::TRANSPARENT, theme::TEXT)
+    };
+    let shape = rect.shrink(0.5);
+    ui.painter().rect_filled(shape, 4.0, fill);
+    ui.painter().rect_stroke(shape, 4.0, egui::Stroke::new(1.0, theme::ACCENT), egui::StrokeKind::Inside);
     let stroke = egui::Stroke::new(1.6, color);
     let c = rect.center();
     let s = 6.0;
@@ -2862,21 +2871,13 @@ fn ai_switch(ui: &mut egui::Ui, settings: &Settings) -> bool {
     };
     // Gleicher Stil wie „Stapel“ und „Filter“, damit alle Schilder gleich gut lesbar sind.
     let text = match settings.ai_mode {
-        AiMode::Off => RichText::new(" KI aus ").monospace().color(Color32::LIGHT_GRAY),
-        AiMode::Local => RichText::new(" KI lokal ").monospace().color(Color32::BLACK).background_color(Color32::from_rgb(80, 190, 120)),
-        AiMode::Web => RichText::new(" KI Web ").monospace().color(Color32::BLACK).background_color(Color32::from_rgb(90, 160, 255)),
+        AiMode::Off => theme::badge_off(" KI aus "),
+        AiMode::Local => theme::badge(" KI lokal ", theme::GOOD),
+        AiMode::Web => theme::badge(" KI Web ", theme::INFO),
     };
     ui.add(egui::Label::new(text).sense(egui::Sense::click()))
         .on_hover_text(format!("{tip}\nStrg+J: Seite zusammenfassen · ? in der Omnibox: Frage zur Seite"))
         .clicked()
-}
-
-fn setup_style(ctx: &egui::Context) {
-    ctx.set_theme(egui::Theme::Dark);
-    ctx.all_styles_mut(|s| {
-        s.spacing.item_spacing = egui::vec2(8.0, 4.0);
-        s.text_styles.insert(egui::TextStyle::Body, egui::FontId::proportional(15.0));
-    });
 }
 
 /// Profilordner (`%LOCALAPPDATA%\Yul\data`); ein altes Lenny-Profil wird übernommen

@@ -13,6 +13,8 @@ use yul_core::search::{self, TimeRange};
 use yul_core::snapshot::{LiveReason, SnapshotFiles, THUMB_WIDTH};
 use yul_core::{Snapshot, Store};
 
+use crate::theme;
+
 /// KI-Teil der Suche: gespeicherte Vektoren und eine Funktion, die die Anfrage einbettet
 /// (läuft in einem eigenen Thread).
 pub struct Semantic {
@@ -299,7 +301,7 @@ impl Stack {
             if self.embed_due.is_some() || self.query_rx.is_some() {
                 ui.spinner();
             } else if self.ai_used {
-                ui.label(RichText::new("mit KI-Suche").small().color(Color32::from_rgb(80, 190, 120)));
+                ui.label(RichText::new("mit KI-Suche").small().color(theme::GOOD));
             }
         });
         ui.add_space(8.0);
@@ -416,7 +418,7 @@ fn card(
         ui.add(egui::Label::new(RichText::new(title).strong()).truncate().selectable(false));
         ui.horizontal(|ui| {
             if let Some(l) = live {
-                ui.label(RichText::new(format!(" live: {} ", l.label())).small().color(Color32::BLACK).background_color(Color32::from_rgb(230, 170, 60)));
+                ui.label(RichText::new(format!(" live: {} ", l.label())).small().color(Color32::BLACK).background_color(theme::INFO));
             }
             let meta = format!("{} · {}", snap.host(), crate::app::fmt_age((snap.parked_ms / 1000) as u64));
             ui.add(egui::Label::new(RichText::new(meta).small().weak()).truncate().selectable(false));
@@ -424,7 +426,7 @@ fn card(
     });
 
     if selected {
-        painter.rect_stroke(rect, 6.0, egui::Stroke::new(2.0, Color32::from_rgb(90, 160, 255)), egui::StrokeKind::Inside);
+        painter.rect_stroke(rect, 6.0, egui::Stroke::new(2.0, theme::ACCENT), egui::StrokeKind::Inside);
     }
     resp
 }

@@ -125,6 +125,14 @@ impl LocalServers {
         Ok(())
     }
 
+    /// Rechnet das Chat-Modell auf einer eigenen Grafikkarte? Nur Onboard-Grafik (kein Gerät
+    /// gewählt), nur CPU oder ein Absturz zählen als langsam.
+    pub fn uses_gpu(&self, dir: &Path) -> bool {
+        !self.cpu_only
+            && std::fs::read_to_string(localai::device_file(dir))
+                .is_ok_and(|d| !d.trim().is_empty() && d.trim() != "none")
+    }
+
     pub fn stop_all(&mut self) {
         for s in [Server::Chat, Server::Embed] {
             if let Some(mut c) = self.slot(s).take() {
@@ -154,6 +162,20 @@ impl Yul {
         }
         if let Err(e) = self.local_servers.start(&dir, s) {
             log::warn!("Lokales Modell: {e:#}");
+        }
+    }
+
+    /// So viel Seitentext bekommt die KI: weniger bei Yuls eigenem Modell ohne eigene
+    /// Grafikkarte (dort kostet jedes Token Einlesezeit auf der CPU).
+    pub(super) fn ai_page_chars(&self) -> usize {
+        let s = &self.settings;
+        if s.ai_mode == AiMode::Local
+            && s.local_managed()
+            && !self.local_servers.uses_gpu(Path::new(s.ai_local_dir.trim()))
+        {
+            yul_core::ai::MAX_PAGE_CHARS_SLOW
+        } else {
+            yul_core::ai::MAX_PAGE_CHARS
         }
     }
 

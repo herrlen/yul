@@ -30,9 +30,18 @@ pub enum AiKind {
 pub enum AiState {
     /// Seitentext wird gelesen.
     Reading,
-    Thinking(Receiver<Result<String>>),
-    Done(String),
+    /// Anfrage läuft; `partial` ist der bisher gestreamte, sichtbare Text.
+    Thinking { rx: Receiver<AiMsg>, partial: String },
+    /// Antwort und Dauer bis dahin.
+    Done(String, Duration),
     Failed(String),
+}
+
+/// Nachricht aus dem KI-Thread.
+pub enum AiMsg {
+    /// Bisheriger sichtbarer Text (komplett, nicht nur das neue Stück).
+    Partial(String),
+    Done(Result<String>),
 }
 
 /// Inhalt des KI-Overlays.
@@ -129,6 +138,7 @@ impl Yul {
 
     /// Aus `on_captured`: wartet das KI-Overlay auf den Text dieser Seite?
     pub(super) fn ai_on_captured(&mut self, view: ViewId, cap: &Capture) {
+        let max_chars = self.ai_page_chars();
         let Overlay::Ai(panel) = &mut self.overlay else { return };
         if panel.view != view || !matches!(panel.state, AiState::Reading) {
             return;
@@ -139,18 +149,25 @@ impl Yul {
             return;
         }
         let messages = match &panel.kind {
-            AiKind::Summarize => ai::summarize_messages(&panel.title, &panel.url, text),
-            AiKind::Question(q) => ai::question_messages(&panel.title, &panel.url, text, q),
+            AiKind::Summarize => ai::summarize_messages(&panel.title, &panel.url, text, max_chars),
+            AiKind::Question(q) => ai::question_messages(&panel.title, &panel.url, text, q, max_chars),
         };
+        if max_chars < ai::MAX_PAGE_CHARS {
+            log::info!("KI: Seitentext auf {max_chars} Zeichen gekürzt (Modell ohne eigene Grafikkarte)");
+        }
         let Some(ep) = endpoint_for(&self.settings, false) else { return };
         let (tx, rx) = channel();
         let repaint = self.egui_ctx.clone();
         let spawned = std::thread::Builder::new().name("yul-ai".into()).spawn(move || {
-            let _ = tx.send(request(&ep, &messages));
+            let r = request(&ep, &messages, &mut |partial| {
+                let _ = tx.send(AiMsg::Partial(partial));
+                repaint.request_repaint();
+            });
+            let _ = tx.send(AiMsg::Done(r));
             repaint.request_repaint();
         });
         panel.state = match spawned {
-            Ok(_) => AiState::Thinking(rx),
+            Ok(_) => AiState::Thinking { rx, partial: String::new() },
             Err(e) => AiState::Failed(format!("Thread: {e}")),
         };
     }
@@ -170,22 +187,30 @@ impl Yul {
     /// Antwort abholen (jeder Frame, solange das Overlay offen ist).
     pub(super) fn poll_ai(&mut self) {
         let Overlay::Ai(panel) = &mut self.overlay else { return };
-        let AiState::Thinking(rx) = &panel.state else { return };
-        let next = match rx.try_recv() {
-            Ok(Ok(answer)) => {
-                log::info!("KI-Antwort nach {:?}", panel.started.elapsed());
-                AiState::Done(answer)
+        let AiState::Thinking { rx, partial } = &mut panel.state else { return };
+        let next = loop {
+            match rx.try_recv() {
+                Ok(AiMsg::Partial(text)) => {
+                    if partial.is_empty() && !text.is_empty() {
+                        log::info!("KI: erster Text nach {:?}", panel.started.elapsed());
+                    }
+                    *partial = text;
+                }
+                Ok(AiMsg::Done(Ok(answer))) => {
+                    log::info!("KI-Antwort nach {:?}", panel.started.elapsed());
+                    break AiState::Done(answer, panel.started.elapsed());
+                }
+                Ok(AiMsg::Done(Err(e))) => {
+                    log::warn!("KI: {e:#}");
+                    break AiState::Failed(format!("{e:#}"));
+                }
+                Err(TryRecvError::Empty) => {
+                    // Sekundenanzeige weiterzählen.
+                    self.egui_ctx.request_repaint_after(Duration::from_millis(500));
+                    return;
+                }
+                Err(TryRecvError::Disconnected) => break AiState::Failed("Anfrage abgebrochen".into()),
             }
-            Ok(Err(e)) => {
-                log::warn!("KI: {e:#}");
-                AiState::Failed(format!("{e:#}"))
-            }
-            Err(TryRecvError::Empty) => {
-                // Sekundenanzeige weiterzählen.
-                self.egui_ctx.request_repaint_after(Duration::from_millis(500));
-                return;
-            }
-            Err(TryRecvError::Disconnected) => AiState::Failed("Anfrage abgebrochen".into()),
         };
         panel.state = next;
     }
@@ -211,32 +236,23 @@ impl Yul {
                         ui.label("Seitentext wird gelesen …");
                     });
                 }
-                AiState::Thinking(_) => {
+                AiState::Thinking { partial, .. } => {
+                    // Gestreamter Text erscheint schon während die KI schreibt.
+                    if !partial.is_empty() {
+                        answer_ui(ui, &panel.kind, partial);
+                        ui.add_space(8.0);
+                    }
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        ui.label(format!("KI denkt nach … {} s", panel.started.elapsed().as_secs()));
+                        let what = if partial.is_empty() { "KI denkt nach" } else { "KI schreibt" };
+                        ui.label(format!("{what} … {} s", panel.started.elapsed().as_secs()));
                     });
                 }
-                AiState::Done(answer) => {
-                    match panel.kind {
-                        AiKind::Summarize => {
-                            for b in ai::bullets(answer, 5) {
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.label("•");
-                                    ui.label(RichText::new(b).size(15.0));
-                                });
-                                ui.add_space(4.0);
-                            }
-                        }
-                        AiKind::Question(_) => {
-                            ui.label(RichText::new(answer).size(15.0));
-                        }
-                    }
+                AiState::Done(answer, took) => {
+                    answer_ui(ui, &panel.kind, answer);
                     ui.add_space(8.0);
                     ui.label(
-                        RichText::new(format!("KI {} · {:.1} s", panel.source, panel.started.elapsed().as_secs_f32()))
-                            .small()
-                            .weak(),
+                        RichText::new(format!("KI {} · {:.1} s", panel.source, took.as_secs_f32())).small().weak(),
                     );
                 }
                 AiState::Failed(e) => {
@@ -299,6 +315,24 @@ impl Yul {
             Some(true) => self.confirm_web_ai(kind),
             Some(false) => self.overlay = Overlay::None,
             None => {}
+        }
+    }
+}
+
+/// Antwort anzeigen: Zusammenfassung als Stichpunkte, Frage als Text (auch unvollständig).
+fn answer_ui(ui: &mut egui::Ui, kind: &AiKind, answer: &str) {
+    match kind {
+        AiKind::Summarize => {
+            for b in ai::bullets(answer, 5) {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("•");
+                    ui.label(RichText::new(b).size(15.0));
+                });
+                ui.add_space(4.0);
+            }
+        }
+        AiKind::Question(_) => {
+            ui.label(RichText::new(answer).size(15.0));
         }
     }
 }
@@ -401,18 +435,50 @@ pub(super) fn embed(ep: &Endpoint, inputs: &[String]) -> Result<(String, Vec<Vec
     Ok((model, vecs))
 }
 
-/// Anfrage an `/chat/completions` (blockierend, im KI-Thread).
-fn request(ep: &Endpoint, messages: &[Message]) -> Result<String> {
+/// Anfrage an `/chat/completions` (blockierend, im KI-Thread). Fragt gestreamt an und meldet
+/// den bisherigen Text über `on_partial`; Endpunkte, die nicht streamen, antworten am Stück.
+fn request(ep: &Endpoint, messages: &[Message], on_partial: &mut dyn FnMut(String)) -> Result<String> {
     wait_ready(ep)?;
     let agent = agent(TIMEOUT);
     let model = resolve_model(&agent, ep)?;
-    let body = serde_json::to_string(&ai::ChatRequest { model: &model, messages, temperature: 0.2, stream: false })?;
+    let body = serde_json::to_string(&ai::ChatRequest { model: &model, messages, temperature: 0.2, stream: true })?;
     let mut req = agent.post(&ai::endpoint(&ep.base, "chat/completions")).header("Content-Type", "application/json");
     if let Some(a) = auth(ep) {
         req = req.header("Authorization", &a);
     }
     let mut resp = req.send(body).with_context(|| connect_hint(&ep.base))?;
     let status = resp.status();
+    let sse = resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.contains("text/event-stream"));
+    if status.is_success() && sse {
+        use std::io::BufRead;
+        let reader = std::io::BufReader::new(resp.body_mut().with_config().limit(4 << 20).reader());
+        let mut raw = String::new();
+        let mut shown = String::new();
+        for line in reader.lines() {
+            let line = line.context("Antwort lesen")?;
+            match ai::parse_sse_line(&line).with_context(|| format!("Modell {model}"))? {
+                Some(ai::StreamEvent::Delta(d)) => {
+                    raw.push_str(&d);
+                    let visible = ai::visible_answer(&raw);
+                    if visible != shown {
+                        shown.clone_from(&visible);
+                        on_partial(visible);
+                    }
+                }
+                Some(ai::StreamEvent::Done) => break,
+                None => {}
+            }
+        }
+        let answer = ai::visible_answer(&raw);
+        if answer.is_empty() {
+            bail!("Leere Antwort vom Modell {model}");
+        }
+        return Ok(answer);
+    }
     let text = resp.body_mut().with_config().limit(4 << 20).read_to_string()?;
     match ai::parse_chat(&text) {
         Ok(answer) if !answer.is_empty() => Ok(answer),

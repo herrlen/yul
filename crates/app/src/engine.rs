@@ -159,7 +159,7 @@ impl Parent {
         if let Some(h) = self.hwnd() {
             use windows::Win32::Foundation::HWND;
             use windows::Win32::Graphics::Dwm::{
-                DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWINDOWATTRIBUTE,
+                DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWINDOWATTRIBUTE,
                 DwmSetWindowAttribute,
             };
             use windows::Win32::UI::WindowsAndMessaging::{
@@ -171,10 +171,12 @@ impl Parent {
                 unsafe { DwmSetWindowAttribute(hwnd, attr, (&raw const v).cast(), 4) }
             };
             let _ = set(DWMWA_USE_IMMERSIVE_DARK_MODE, 1);
-            // COLORREF = 0x00BBGGRR, wie egui-Panels (27, 27, 27). Windows 10 kennt diese
-            // beiden Attribute nicht – der Fehler wird ignoriert, dort reicht der Dunkelmodus.
-            let _ = set(DWMWA_CAPTION_COLOR, 0x001b_1b1b);
-            let _ = set(DWMWA_TEXT_COLOR, 0x00dc_dcdc);
+            // COLORREF = 0x00BBGGRR, Farben aus `theme`: schwarze Titelleiste, heller Text,
+            // orangener Fensterrahmen. Windows 10 kennt diese Attribute nicht – der Fehler wird
+            // ignoriert, dort reicht der Dunkelmodus.
+            let _ = set(DWMWA_CAPTION_COLOR, 0x0000_0000);
+            let _ = set(DWMWA_TEXT_COLOR, 0x00e6_e6e6);
+            let _ = set(DWMWA_BORDER_COLOR, 0x0000_8aff);
             // SAFETY: Das Hauptfenster lebt so lange wie die App.
             let _ = unsafe {
                 SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE)
@@ -755,4 +757,4 @@ impl WebEngine {
 
 /// Leere Startseite – lädt sofort, passt zum dunklen Yul-Design.
 const BLANK_PAGE: &str = "<!doctype html><meta charset=utf-8><title>Yul</title>\
-<style>html{background:#1b1b1b;color-scheme:dark}</style>";
+<style>html{background:#000;color-scheme:dark}</style>";

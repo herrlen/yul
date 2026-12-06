@@ -11,6 +11,37 @@ Stand: 6. Dezember 2026. Die Phasen 1–6 aus `SPEC.md` sind umgesetzt; hier ste
 - [ ] Mac: Inkognito trennt die Website-Daten vom normalen Profil – gebaut am 6. Dezember 2026 (`private::mac`), auf dem Mac noch ungetestet. Vorher nutzte Inkognito den normalen WebKit-Speicher und löschte beim Beenden **alle** Website-Daten, auch die Logins aus dem normalen Modus. Jetzt ab macOS 14 ein eigener WebKit-Speicher je Sitzung, den alle Ansichten teilen (Logins gelten auch im Stapel und beim Vorladen); beim Beenden gelöscht, Reste abgestürzter Sitzungen beim nächsten Start. macOS 11–13: flüchtiger Speicher je Ansicht (ein gemeinsamer geht dort mit wry nicht) – Logins gelten nur in der Ansicht, in der man sich angemeldet hat. Zu prüfen am Mac: Login im normalen Modus → Inkognito an → nicht eingeloggt; Login in Inkognito → Yul beenden → Inkognito aus → normaler Login noch da.
 - ~~Seitenleiste mit Verlauf~~ – gestrichen am 4. Dezember 2026, ersetzt durch Inkognito als Standard.
 
+## Design-Sprint: schwarz mit Orange (geplant am 6. Dezember 2026)
+
+Ziel: Yul sieht überall gleich aus – schwarzer Browser, Orange als Akzent für Rahmen und Knöpfe. Blau, Grün und Rot nur als Signalfarben mit fester Bedeutung, nie als Schmuck.
+
+**Farben (Vorschlag, Werte beim Umsetzen abstimmen):**
+
+| Rolle | Farbe | Einsatz |
+|---|---|---|
+| Hintergrund | Schwarz `#000000`, Flächen `#111111`/`#1b1b1b` | Leiste, Menü, Stapel, Einstellungen, Start- und Fehlerseiten |
+| Text | Weiß/Hellgrau `#e6e6e6`, gedämpft `#8a8a8a` | |
+| Akzent | Orange `#ff8a00` | Rahmen, Knöpfe, Fokus, aktive Elemente, Auswahl, Inkognito- und Rückfall-Anzeige |
+| Neutral / Info | Blau `#4da3ff` | Hinweise, Engine-Anzeige, „KI Web“, sonstige Informationen |
+| Wichtig / gut | Grün `#3ccf7a` | Update verfügbar, blockierte Tracker, „KI lokal“ |
+| Vorsicht | Rot `#ff4d4d` | Zertifikats- und Netzwerkfehler, gefährliche Aktionen, Warnungen |
+
+**Aufgaben:**
+
+- [x] Farbpalette als Konstanten an einer Stelle (`crates/app/src/theme.rs`, `theme::apply` ersetzt `setup_style`) statt verstreuter `Color32::from_rgb(…)` in `app.rs` und `stack.rs`; egui-`Visuals` daraus ableiten (Hintergrund, Rahmen, Hover, Auswahl).
+- [x] Leiste: schwarzer Grund, orangene Linie zur Seite, Adressleiste mit orangem Rahmen (Fokus kräftiger), Knöpfe Zurück/Vor, „+“, „☰“ einheitlich (orangener Rahmen, Hover gefüllt).
+- [x] Bestehende Signalfarben zuordnen (Engine A/B Blau, Rückfall und Inkognito Orange, Filter Grün, „Filter voll“ Rot, KI lokal Grün, KI Web Blau, Update Grün, Stapel offen Orange; im Stapel „live“ Blau, Auswahl Orange): Update-/KI-/Engine-/Blocker-Anzeigen (`app.rs`) und Stapel-Markierungen (`stack.rs`) auf Blau/Grün/Rot nach obiger Tabelle. Entschieden (6. Dezember 2026): Inkognito (bisher Lila, `PRIVATE_COLOR`) und Engine-Rückfall (bisher Gelb-Orange) werden ebenfalls Orange; damit sie sich vom normalen Akzent abheben, mit Text/Symbol (z. B. „Inkognito“, „Rückfall“) bzw. gefüllt statt nur umrandet.
+- [x] Menü „☰“, Einstellungen, Debug-Panel (Strg+Shift+D) und Stapel im selben Stil (Rahmen, Abstände, Ecken): über die egui-Grundfarben (Knöpfe/Felder orange umrandet, überfahren dunkel-orange, Menü- und Tooltip-Rahmen orange). Menüeinträge zeigen beim Überfahren jetzt einen Rahmen (vorher keine Rückmeldung). Angesehen in einem Linux-Testbuild unter Xvfb (ohne Webseite); unter Windows nur gebaut.
+- [x] Leere Seite / Vorlade-Hintergrund (`engine.rs`, derzeit `#1b1b1b`) auf das neue Schwarz.
+- [x] Fehlerseiten `servo-host/resources/badcert.html` und `neterror.html`: schwarz, Überschrift/Warnung in Rot, Knöpfe orange (immer dunkel, auch bei hellem System).
+- [x] Eingabefelder dezenter (Wunsch 6. Dezember 2026): Felder, Häkchen und Knöpfe in Einstellungen, Stapel und KI-Fenstern in Ruhe nur gedämpft orange umrandet (`ACCENT_MUTED` `#663a00`), kräftig orange erst beim Überfahren und im Fokus. Omnibox und Leistenknöpfe bleiben kräftig orange. Vergleich: `docs/design/vergleich-eingabefelder.png`.
+- [x] Windows: Titelleiste schwarz statt `#1b1b1b`, Fensterrahmen orange (Windows 11; Windows 10 ignoriert das).
+- [ ] Mac: dieselben Farben in der Mac-Leiste prüfen. Die Leiste ist derselbe egui-Code wie unter Windows (kein Mac-eigener Farbcode); offen ist nur, ob die macOS-Titelleiste bei hellem System hell bleibt.
+- [x] Kontrast berechnet: Schwarz auf Orange 8,9:1, Blau 8:1, Rot 6,4:1, Grün >8:1; gedämpfter Text auf Schwarz 6,1:1; Orange auf Dunkel-Orange 5,6:1 (alle ≥ WCAG AA), Farbe nie als einziges Signal (Text/Symbol dazu).
+- [x] Vorher/Nachher-Screenshots von Leiste, Menü, Stapel, Einstellungen und Debug-Panel in `docs/design/` (Linux-Testbuild unter Xvfb, Engine abgeschaltet – daher ohne Webseite).
+- [ ] Servo neu bauen (`servo-host\build.ps1`), damit die neuen Fehlerseiten in Yul ankommen; danach badssl.com und eine nicht erreichbare Adresse ansehen.
+- [ ] Unter Windows mit echter Seite ansehen (Schilder A/B, Rückfall, „Filter voll“, Stapel mit Bildern, Fensterrahmen).
+
 ## Mac (siehe `.github/workflows/mac.yml`)
 
 - [x] M1: Yul.app (Universal, nur Engine B), DMG als Vorabversion `mac-test`, ab dem nächsten Release öffentlich

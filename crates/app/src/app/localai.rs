@@ -41,6 +41,8 @@ pub struct SetupView {
 pub struct LocalServers {
     chat: Option<Child>,
     embed: Option<Child>,
+    /// Ein Server ist mit Grafikkarte abgestürzt: bis zum Ende dieser Sitzung nur CPU.
+    cpu_only: bool,
     #[cfg(windows)]
     job: Option<Job>,
 }
@@ -60,7 +62,22 @@ impl LocalServers {
     }
 
     pub fn running(&mut self, s: Server) -> bool {
-        self.slot(s).as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None)))
+        let Some(child) = self.slot(s).as_mut() else { return false };
+        match child.try_wait() {
+            Ok(None) => true,
+            Ok(Some(status)) => {
+                // Chat-Server abgestürzt (z. B. Grafiktreiber): beim nächsten Start nur die CPU.
+                if !status.success() && s == Server::Chat && !self.cpu_only {
+                    log::warn!("Lokales Modell: Chat-Server beendet ({status}) – nächster Start nur mit CPU");
+                    self.cpu_only = true;
+                } else {
+                    log::warn!("Lokales Modell: {s:?}-Server beendet ({status})");
+                }
+                *self.slot(s) = None;
+                false
+            }
+            Err(_) => false,
+        }
     }
 
     /// Server starten, falls er nicht läuft.
@@ -69,8 +86,13 @@ impl LocalServers {
             return Ok(());
         }
         let exe = localai::server_exe(dir);
+        let device = match s {
+            Server::Embed => Some("none".to_owned()),
+            Server::Chat if self.cpu_only => Some("none".to_owned()),
+            Server::Chat => std::fs::read_to_string(localai::device_file(dir)).ok().map(|d| d.trim().to_owned()),
+        };
         let args = match s {
-            Server::Chat => localai::chat_args(dir),
+            Server::Chat => localai::chat_args(dir, device.as_deref()),
             Server::Embed => localai::embed_args(dir),
         };
         let mut cmd = std::process::Command::new(&exe);
@@ -94,7 +116,11 @@ impl LocalServers {
                 log::warn!("Server an Job-Objekt hängen: {e:#}");
             }
         }
-        log::info!("Lokales Modell: {s:?}-Server gestartet (PID {})", child.id());
+        log::info!(
+            "Lokales Modell: {s:?}-Server gestartet (PID {}, Gerät {})",
+            child.id(),
+            device.as_deref().filter(|d| !d.is_empty()).unwrap_or("automatisch")
+        );
         *self.slot(s) = Some(child);
         Ok(())
     }
@@ -160,9 +186,10 @@ impl Yul {
         }
         ui.label(
             RichText::new(
-                "Zusammen ca. 2,7 GB. Im Betrieb braucht das Modell etwa 3–4 GB Arbeitsspeicher; \
-                 Antworten dauern auf der CPU einige Sekunden. Jede Datei wird vor der Nutzung gegen \
-                 ihre feste SHA-256-Prüfsumme geprüft.",
+                "Zusammen ca. 2,7 GB. Im Betrieb braucht das Modell etwa 4–5 GB Speicher – auf der \
+                 Grafikkarte, wenn es eine eigene gibt, sonst im Arbeitsspeicher. Eine Zusammenfassung \
+                 dauert mit Grafikkarte wenige Sekunden, nur mit dem Prozessor eine Minute oder länger. \
+                 Jede Datei wird vor der Nutzung gegen ihre feste SHA-256-Prüfsumme geprüft.",
             )
             .small()
             .weak(),
@@ -242,6 +269,9 @@ impl Yul {
         }
 
         if start {
+            // Laufende Server sperren ihre Dateien (neue Laufzeit wird darüber entpackt).
+            self.local_servers.stop_all();
+            let Overlay::LocalAi(view) = &mut self.overlay else { return };
             let dir = PathBuf::from(view.dir.trim());
             let progress = Arc::new(Mutex::new(Progress { step: "Startet …".into(), ..Progress::default() }));
             let cancel = Arc::new(AtomicBool::new(false));
@@ -295,7 +325,7 @@ fn install(dir: &Path, progress: &Mutex<Progress>, cancel: &AtomicBool) -> Resul
     };
     for part in PARTS {
         let dest = dir.join(part.file);
-        let ready = if part.unzip { localai::server_exe(dir).is_file() } else { false };
+        let ready = if part.unzip { localai::runtime_ready(dir) } else { false };
         if !ready {
             set(&format!("Lädt {} …", part.name), done);
             let entry = yul_update::FileEntry {
@@ -319,15 +349,64 @@ fn install(dir: &Path, progress: &Mutex<Progress>, cancel: &AtomicBool) -> Resul
             .with_context(|| part.name.to_owned())?;
             if part.unzip {
                 set("Entpackt den llama.cpp-Server …", base + part.size);
-                unzip(&dest, &dir.join("llama"))?;
+                // Ältere Laufzeit (CPU-Variante) vollständig ersetzen.
+                let llama = dir.join("llama");
+                if llama.is_dir() {
+                    std::fs::remove_dir_all(&llama).with_context(|| format!("{} löschen", llama.display()))?;
+                }
+                unzip(&dest, &llama)?;
                 let _ = std::fs::remove_file(&dest);
             }
         }
         done += part.size;
     }
-    set("Fertig", total);
     anyhow::ensure!(localai::is_installed(dir), "Nach dem Download fehlen Dateien in {}", dir.display());
+    set("Sucht eine Grafikkarte …", total);
+    let device = probe_device(dir);
+    log::info!("Lokales Modell: Gerät {}", device.as_deref().unwrap_or("automatisch"));
+    std::fs::write(localai::device_file(dir), device.unwrap_or_default())
+        .with_context(|| format!("{} schreiben", localai::device_file(dir).display()))?;
+    set("Fertig", total);
     Ok(())
+}
+
+/// `llama-server --list-devices` fragen und daraus das Gerät wählen ([`localai::pick_device`]).
+/// Hängt der Grafiktreiber, gibt es nach 30 s keine Grafikkarte (nur CPU).
+fn probe_device(dir: &Path) -> Option<String> {
+    let exe = localai::server_exe(dir);
+    let out = dir.join("devices.txt");
+    let run = || -> Result<String> {
+        let file = std::fs::File::create(&out)?;
+        let mut cmd = std::process::Command::new(&exe);
+        cmd.arg("--list-devices")
+            .current_dir(exe.parent().unwrap_or(dir))
+            .stdin(std::process::Stdio::null())
+            .stdout(file.try_clone()?)
+            .stderr(file);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
+        let mut child = cmd.spawn()?;
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while child.try_wait()?.is_none() {
+            if std::time::Instant::now() > until {
+                let _ = child.kill();
+                let _ = child.wait();
+                anyhow::bail!("keine Antwort nach 30 s");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        Ok(std::fs::read_to_string(&out)?)
+    };
+    match run() {
+        Ok(list) => localai::pick_device(&list),
+        Err(e) => {
+            log::warn!("Grafikkarten abfragen: {e:#} – nur CPU");
+            Some("none".to_owned())
+        }
+    }
 }
 
 fn unzip(zip: &Path, to: &Path) -> Result<()> {

@@ -1,0 +1,82 @@
+diff --git a/components/net/Cargo.toml b/components/net/Cargo.toml
+index fd4e3e6c0..e6e03451b 100644
+--- a/components/net/Cargo.toml
++++ b/components/net/Cargo.toml
+@@ -46,6 +46,7 @@ http-body-util = { workspace = true }
+ hyper = { workspace = true, features = ["client", "http1", "http2"] }
+ hyper-rustls = { workspace = true }
+ hyper-util = { workspace = true }
++h2 = "0.4"
+ hyper_serde = { workspace = true }
+ imsz = { workspace = true }
+ ipc-channel = { workspace = true }
+diff --git a/components/net/http_loader.rs b/components/net/http_loader.rs
+index f35fc8df6..ef5c24c42 100644
+--- a/components/net/http_loader.rs
++++ b/components/net/http_loader.rs
+@@ -662,6 +662,16 @@ async fn obtain_response(
+     };
+     *request.headers_mut() = headers.clone();
+ 
++    // Yul: Anfragen ohne Body lassen sich wiederholen, falls der Server die Verbindung per
++    // GOAWAY schließt, bevor er sie bearbeitet hat (siehe `refused_by_goaway`).
++    let retry_parts = hyper::body::Body::is_end_stream(request.body()).then(|| {
++        (
++            request.method().clone(),
++            request.uri().clone(),
++            request.headers().clone(),
++        )
++    });
++
+     let connect_end = CrossProcessInstant::now();
+     fetch_params
+         .timing_info
+@@ -687,8 +697,25 @@ async fn obtain_response(
+         .timing_info
+         .set_attribute(ResourceAttribute::RequestStart);
+ 
+-    let client_future = client
+-        .request(request)
++    let send = async move {
++        match client.request(request).await {
++            Err(error) if retry_parts.is_some() && refused_by_goaway(&error) => {
++                debug!("Server hat die Verbindung geschlossen (GOAWAY), neuer Versuch");
++                let (method, uri, headers) = retry_parts.unwrap();
++                let mut retry = HyperRequest::new(
++                    http_body_util::Empty::new()
++                        .map_err(|_| unreachable!())
++                        .boxed(),
++                );
++                *retry.method_mut() = method;
++                *retry.uri_mut() = uri;
++                *retry.headers_mut() = headers;
++                client.request(retry).await
++            },
++            result => result,
++        }
++    };
++    let client_future = send
+         .and_then(move |res| {
+             // TODO(#21271) response_start: immediately after receiving first byte of response
+             #[cfg(feature = "devtools")]
+@@ -759,6 +786,20 @@ async fn obtain_response(
+     }
+ }
+ 
++/// Yul: Hat der Server die Verbindung per GOAWAY geschlossen, bevor er diese Anfrage
++/// bearbeitet hat (h2 meldet dann für sie `GoAway` vom Server), darf sie auf einer neuen
++/// Verbindung wiederholt werden – das tun alle Browser. hyper wiederholt das nicht selbst.
++fn refused_by_goaway(error: &(dyn std::error::Error + 'static)) -> bool {
++    let mut current = Some(error);
++    while let Some(error) = current {
++        if let Some(error) = error.downcast_ref::<h2::Error>() {
++            return error.is_go_away() && error.is_remote();
++        }
++        current = error.source();
++    }
++    false
++}
++
+ /// Setup the callback mechanism to forward chunks from the request received to the `chunk_requester`.
+ fn obtain_response_setup_router_callback(
+     devtools_bytes: Option<StdArc<Mutex<Vec<u8>>>>,

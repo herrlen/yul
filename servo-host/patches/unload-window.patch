@@ -1,0 +1,38 @@
+diff --git a/components/script/dom/document/document.rs b/components/script/dom/document/document.rs
+index cc384d000..2637319c4 100644
+--- a/components/script/dom/document/document.rs
++++ b/components/script/dom/document/document.rs
+@@ -2499,6 +2499,20 @@ impl Document {
+             return;
+         }
+ 
++        // Yul: Servo macht das neue Dokument schon aktiv, bevor das alte `pagehide`/`unload`
++        // bekommt. `window` zeigte in diesen Handlern deshalb auf das neue Fenster (bei
++        // DuckDuckGo: „window.Bootstrap is undefined“). Für die Handler kurz zurückstellen.
++        let proxy = self.window.window_proxy();
++        let previous = proxy.currently_active();
++        let swapped = previous != Some(self.window.pipeline_id());
++        let previous_window = previous
++            .filter(|_| swapped)
++            .and_then(ScriptThread::find_document)
++            .map(|document| DomRoot::from_ref(document.window()));
++        if swapped {
++            proxy.set_currently_active(cx, &self.window);
++        }
++
+         // TODO: Step 1, increase the event loop's termination nesting level by 1.
+         // Step 2
+         self.incr_ignore_opens_during_unload_counter();
+@@ -2541,6 +2555,12 @@ impl Document {
+                 self.salvageable.set(false);
+             }
+         }
++        if swapped {
++            match previous_window {
++                Some(window) => proxy.set_currently_active(cx, &window),
++                None => proxy.unset_currently_active(cx),
++            }
++        }
+         // TODO: Step 8, decrease the event loop's termination nesting level by 1.
+ 
+         // Step 13

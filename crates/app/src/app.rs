@@ -1765,7 +1765,7 @@ impl Yul {
                 let item = |ui: &mut egui::Ui, text: &str, key: &str| {
                     let b = egui::Button::new(RichText::new(text).size(13.0))
                         .shortcut_text(key)
-                        .frame(false)
+                        .frame_when_inactive(false)
                         .min_size(egui::vec2(width, MENU_ITEM_HEIGHT));
                     ui.add(b).clicked()
                 };

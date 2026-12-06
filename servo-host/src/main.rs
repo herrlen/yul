@@ -518,9 +518,16 @@ impl ApplicationHandler<UserEvent> for App {
             cache_directory: profile.as_ref().map(|p| p.join("cache")),
             ..Opts::default()
         };
+        // Von Servos experimentellen Funktionen nur IntersectionObserver: viele Seiten setzen
+        // ihn voraus (Wikipedia: ganze Skriptpakete brechen sonst mit ReferenceError ab), er
+        // gibt Seiten nur Lage-Informationen ihrer eigenen Elemente.
+        let preferences = Preferences {
+            dom_intersection_observer_enabled: true,
+            ..Preferences::default()
+        };
         let servo = ServoBuilder::default()
             .opts(opts)
-            .preferences(Preferences::default())
+            .preferences(preferences)
             .event_loop_waker(Box::new(waker.clone()))
             .build();
         servo.setup_logging();

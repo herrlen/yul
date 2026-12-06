@@ -1,0 +1,51 @@
+diff --git a/components/script/dom/document/document.rs b/components/script/dom/document/document.rs
+index cc384d000..46af016b7 100644
+--- a/components/script/dom/document/document.rs
++++ b/components/script/dom/document/document.rs
+@@ -1618,7 +1618,9 @@ impl Document {
+     }
+ 
+     pub(crate) fn notify_embedder_of_load_completion(&self) {
+-        if self.window().is_top_level() && !self.loader().aborted() {
++        // Yul: nur das echte Dokument der Seite, nicht Hilfsdokumente aus Skripten
++        // (`createHTMLDocument`, `DOMParser`) – sonst meldet die Seite mehrfach „fertig“.
++        if self.has_browsing_context && self.window().is_top_level() && !self.loader().aborted() {
+             self.send_to_embedder(EmbedderMsg::NotifyLoadStatusChanged(
+                 self.webview_id(),
+                 LoadStatus::Complete,
+@@ -1644,7 +1646,7 @@ impl Document {
+         // > current document readiness to "loading".
+         update_with_current_instant(&self.navigation_timing.dom_loading);
+ 
+-        if self.window.is_top_level() {
++        if self.has_browsing_context && self.window.is_top_level() {
+             let webview_id = self.webview_id();
+             self.send_to_embedder(EmbedderMsg::NotifyLoadStatusChanged(
+                 webview_id,
+diff --git a/components/script/dom/html/document_structure/htmlbodyelement.rs b/components/script/dom/html/document_structure/htmlbodyelement.rs
+index 502d26b8f..c96e411af 100644
+--- a/components/script/dom/html/document_structure/htmlbodyelement.rs
++++ b/components/script/dom/html/document_structure/htmlbodyelement.rs
+@@ -12,6 +12,7 @@ use js::rust::HandleObject;
+ use style::attr::AttrValue;
+ use style::color::AbsoluteColor;
+ 
++use crate::dom::bindings::codegen::Bindings::DocumentBinding::{DocumentMethods, DocumentReadyState};
+ use crate::dom::bindings::codegen::Bindings::HTMLBodyElementBinding::HTMLBodyElementMethods;
+ use crate::dom::bindings::codegen::Bindings::WindowBinding::WindowMethods;
+ use crate::dom::bindings::inheritance::Castable;
+@@ -130,7 +131,13 @@ impl VirtualMethods for HTMLBodyElement {
+ 
+         let window = self.owner_window();
+         window.prevent_layout_until_load_event();
+-        if window.is_top_level() {
++        // Yul: `<body>` in Hilfsdokumenten aus Skripten (oder ein später per Skript
++        // eingesetztes) meldet keinen Seitenstart.
++        let document = self.owner_document();
++        if window.is_top_level() &&
++            document.has_browsing_context() &&
++            document.ReadyState() == DocumentReadyState::Loading
++        {
+             window.send_to_embedder(EmbedderMsg::NotifyLoadStatusChanged(
+                 window.webview_id(),
+                 LoadStatus::HeadParsed,

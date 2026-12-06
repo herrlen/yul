@@ -21,7 +21,7 @@ Ziel: Yul sieht überall gleich aus – schwarzer Browser, Orange als Akzent fü
 |---|---|---|
 | Hintergrund | Schwarz `#000000`, Flächen `#111111`/`#1b1b1b` | Leiste, Menü, Stapel, Einstellungen, Start- und Fehlerseiten |
 | Text | Weiß/Hellgrau `#e6e6e6`, gedämpft `#8a8a8a` | |
-| Akzent | Orange `#ff8a00` | Rahmen, Knöpfe, Fokus, aktive Elemente, Auswahl |
+| Akzent | Orange `#ff8a00` | Rahmen, Knöpfe, Fokus, aktive Elemente, Auswahl, Inkognito- und Rückfall-Anzeige |
 | Neutral / Info | Blau `#4da3ff` | Hinweise, Engine-Anzeige, „KI Web“, sonstige Informationen |
 | Wichtig / gut | Grün `#3ccf7a` | Update verfügbar, blockierte Tracker, „KI lokal“ |
 | Vorsicht | Rot `#ff4d4d` | Zertifikats- und Netzwerkfehler, gefährliche Aktionen, Warnungen |
@@ -30,7 +30,7 @@ Ziel: Yul sieht überall gleich aus – schwarzer Browser, Orange als Akzent fü
 
 - [ ] Farbpalette als Konstanten an einer Stelle (z. B. `crates/app/src/theme.rs`) statt verstreuter `Color32::from_rgb(…)` in `app.rs` und `stack.rs`; egui-`Visuals` daraus ableiten (Hintergrund, Rahmen, Hover, Auswahl).
 - [ ] Leiste: schwarzer Grund, Adressleiste mit orangem Rahmen (Fokus kräftiger), Knöpfe Zurück/Vor, „+“, „☰“ einheitlich (orangener Rahmen, Hover gefüllt).
-- [ ] Bestehende Signalfarben zuordnen: Update-/KI-/Engine-/Blocker-Anzeigen (`app.rs`) und Stapel-Markierungen (`stack.rs`) auf Blau/Grün/Rot nach obiger Tabelle. Zu entscheiden: Inkognito-Lila (`PRIVATE_COLOR`) und Gelb-Orange beim Engine-Rückfall – passen nicht mehr ins Schema bzw. verwechselbar mit dem Akzent.
+- [ ] Bestehende Signalfarben zuordnen: Update-/KI-/Engine-/Blocker-Anzeigen (`app.rs`) und Stapel-Markierungen (`stack.rs`) auf Blau/Grün/Rot nach obiger Tabelle. Entschieden (6. Dezember 2026): Inkognito (bisher Lila, `PRIVATE_COLOR`) und Engine-Rückfall (bisher Gelb-Orange) werden ebenfalls Orange; damit sie sich vom normalen Akzent abheben, mit Text/Symbol (z. B. „Inkognito“, „Rückfall“) bzw. gefüllt statt nur umrandet.
 - [ ] Menü „☰“, Einstellungen, Debug-Panel (Strg+Shift+D) und Stapel im selben Stil (Rahmen, Abstände, Ecken).
 - [ ] Leere Seite / Vorlade-Hintergrund (`engine.rs`, derzeit `#1b1b1b`) auf das neue Schwarz.
 - [ ] Fehlerseiten `servo-host/resources/badcert.html` und `neterror.html`: schwarz, Überschrift/Warnung in Rot, Knöpfe orange.

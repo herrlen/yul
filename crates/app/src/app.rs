@@ -1656,7 +1656,11 @@ impl Yul {
                 .desired_width(ui.available_width() - right_width)
                 .margin(egui::vec2(10.0, 6.0))
                 .font(egui::TextStyle::Body);
-            let out = edit.show(ui);
+            // Die Omnibox bleibt auch in Ruhe kräftig orange umrandet.
+            let out = ui.scope(|ui| {
+                theme::field_strong(ui);
+                edit.show(ui)
+            }).inner;
             let resp = out.response;
 
             if self.editing && !resp.has_focus() && self.select_all_pending {

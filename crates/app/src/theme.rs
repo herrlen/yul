@@ -18,6 +18,8 @@ pub const TEXT_WEAK: Color32 = Color32::from_rgb(0x8a, 0x8a, 0x8a);
 
 /// Akzent: Rahmen, Knöpfe, Fokus, Aktives – auch Inkognito und Engine-Rückfall.
 pub const ACCENT: Color32 = Color32::from_rgb(0xff, 0x8a, 0x00);
+/// Gedämpftes Orange: Rahmen von Eingabefeldern und Knöpfen in Ruhe (dezent, Kontrast zu Schwarz ~2:1).
+pub const ACCENT_MUTED: Color32 = Color32::from_rgb(0x66, 0x3a, 0x00);
 /// Dunkles Orange als Füllung beim Überfahren und für Auswahl (weißer und oranger Text lesbar).
 pub const ACCENT_DARK: Color32 = Color32::from_rgb(0x4d, 0x26, 0x00);
 
@@ -37,6 +39,11 @@ pub fn badge(text: impl Into<String>, color: Color32) -> RichText {
 /// Schild ohne Bedeutung (aus, nicht aktiv): gedämpfte Schrift ohne Grund.
 pub fn badge_off(text: impl Into<String>) -> RichText {
     RichText::new(text).monospace().color(TEXT_WEAK)
+}
+
+/// Für Widgets in `ui`, die auch in Ruhe kräftig orange umrandet sein sollen (Omnibox).
+pub fn field_strong(ui: &mut egui::Ui) {
+    ui.visuals_mut().widgets.inactive.bg_stroke.color = ACCENT;
 }
 
 pub fn apply(ctx: &egui::Context) {
@@ -73,10 +80,12 @@ pub fn apply(ctx: &egui::Context) {
         w.noninteractive.bg_stroke = Stroke::new(1.0, LINE);
         w.noninteractive.fg_stroke = Stroke::new(1.0, TEXT);
         w.noninteractive.corner_radius = r;
-        // Knöpfe, Eingabefelder, Häkchen in Ruhe: orangener Rahmen.
+        // Knöpfe, Eingabefelder, Häkchen in Ruhe: gedämpft orange umrandet – kräftig wird es erst
+        // beim Überfahren und im Fokus. Die Omnibox und die Leistenknöpfe setzen ihren Rahmen
+        // selbst kräftig orange (siehe `field_strong`, `icon_button`).
         w.inactive.bg_fill = SURFACE_2;
         w.inactive.weak_bg_fill = SURFACE_2;
-        w.inactive.bg_stroke = Stroke::new(1.0, ACCENT);
+        w.inactive.bg_stroke = Stroke::new(1.0, ACCENT_MUTED);
         w.inactive.fg_stroke = Stroke::new(1.0, TEXT);
         w.inactive.corner_radius = r;
         // Überfahren: dunkel-orange gefüllt, weiße Schrift.

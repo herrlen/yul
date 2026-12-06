@@ -578,7 +578,7 @@ impl Yul {
             &exe,
             hwnd,
             &self.web_dir.join("servo"),
-            &self.data_dir.join("filters"),
+            &self.data_dir,
             self.events_tx.clone(),
             self.egui_ctx.clone(),
             &scripts,

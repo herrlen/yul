@@ -1055,12 +1055,14 @@ fn main() {
 
     let mut parent = None;
     let mut profile = None;
+    let mut shaders: Option<PathBuf> = None;
     let mut sandbox = true;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--parent" => parent = args.next().and_then(|v| v.parse::<isize>().ok()).and_then(NonZeroIsize::new),
             "--profile" => profile = args.next().map(PathBuf::from),
+            "--shader-cache" => shaders = args.next().map(PathBuf::from),
             // Nur zur Fehlersuche: volle Benutzerrechte behalten.
             "--no-sandbox" => sandbox = false,
             _ => {},
@@ -1069,11 +1071,28 @@ fn main() {
     if let Some(p) = &profile {
         let _ = std::fs::create_dir_all(p);
     }
+    // Übersetzte Shader (Servo-Patch `shader-cache`): überdauert Inkognito-Sitzungen, damit
+    // nicht jeder Servo-Start die ersten Bilder ~0,35 s lang mit Übersetzen verbringt.
+    // Enthält keine Surf-Daten.
+    if let Some(dir) = &shaders
+        && std::fs::create_dir_all(dir).is_ok()
+    {
+        // SAFETY: Noch läuft kein weiterer Thread, der Umgebungsvariablen liest.
+        unsafe { std::env::set_var("SERVO_SHADER_CACHE", dir) };
+    }
     // Vor allem anderen: ab hier läuft fremder Code nur noch mit niedrigen Rechten.
     let contained = sandbox && sandbox::in_appcontainer();
     if contained {
         emit(json!({"t": "sandbox", "ok": true, "mode": "appcontainer"}));
     } else if sandbox {
+        // Shader-Cache nur, wenn er beschreibbar bleibt – ein Fehler hier darf das Absenken
+        // nicht verhindern.
+        if let Some(dir) = &shaders
+            && sandbox::allow_writes(dir).is_err()
+        {
+            // SAFETY: wie oben, noch kein weiterer Thread.
+            unsafe { std::env::remove_var("SERVO_SHADER_CACHE") };
+        }
         let res = match &profile {
             Some(p) => sandbox::allow_writes(p),
             None => Ok(()),

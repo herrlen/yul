@@ -1,0 +1,144 @@
+diff --git a/components/paint/Cargo.toml b/components/paint/Cargo.toml
+index 616745a3e..1c411c5af 100644
+--- a/components/paint/Cargo.toml
++++ b/components/paint/Cargo.toml
+@@ -35,6 +35,7 @@ log = { workspace = true }
+ malloc_size_of = { workspace = true }
+ media = { workspace = true }
+ paint_api = { workspace = true }
++postcard = { workspace = true }
+ profile_traits = { workspace = true }
+ rayon = { workspace = true }
+ rustc-hash = { workspace = true }
+@@ -52,7 +53,7 @@ timers = { workspace = true }
+ tracing = { workspace = true, optional = true }
+ webgl = { workspace = true, optional = true }
+ webgpu = { workspace = true, optional = true }
+-webrender = { workspace = true }
++webrender = { workspace = true, features = ["serialize_program"] }
+ webrender_api = { workspace = true }
+ webxr = { workspace = true, optional = true }
+ webxr-api = { workspace = true, optional = true }
+diff --git a/components/paint/lib.rs b/components/paint/lib.rs
+index 80698f4fd..60ab4e7c5 100644
+--- a/components/paint/lib.rs
++++ b/components/paint/lib.rs
+@@ -28,6 +28,7 @@ mod pipeline_details;
+ mod refresh_driver;
+ mod render_notifier;
+ mod screenshot;
++mod shader_cache;
+ mod touch;
+ mod web_content_animation;
+ #[cfg(feature = "webgl")]
+diff --git a/components/paint/painter.rs b/components/paint/painter.rs
+index 622e6dd53..719e60c71 100644
+--- a/components/paint/painter.rs
++++ b/components/paint/painter.rs
+@@ -231,6 +231,11 @@ impl Painter {
+         ));
+ 
+         let painter_id = PainterId::next();
++        // Yul: übersetzte Shader auf der Platte (siehe `shader_cache`).
++        let cached_programs = crate::shader_cache::create(
++            &webrender_gl.get_string(RENDERER),
++            &webrender_gl.get_string(gleam::gl::VERSION),
++        );
+         let (mut webrender_renderer, webrender_api_sender) = webrender::create_webrender_instance(
+             webrender_gl.clone(),
+             Box::new(RenderNotifier::new(painter_id, paint.paint_proxy.clone())),
+@@ -261,6 +266,7 @@ impl Painter {
+                 render_backend_hooks: Some(Box::new(BoostWebRenderThread)),
+                 scene_builder_hooks: Some(Box::new(BoostWebRenderThread)),
+                 shared_font_namespace: Some(painter_id.into()),
++                cached_programs,
+                 ..Default::default()
+             },
+             None,
+diff --git a/components/paint/shader_cache.rs b/components/paint/shader_cache.rs
+new file mode 100644
+index 000000000..8d8d74b28
+--- /dev/null
++++ b/components/paint/shader_cache.rs
+@@ -0,0 +1,81 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++
++//! Yul: übersetzte WebRender-Shader als Binärdaten auf der Platte, damit nicht jeder neue
++//! Prozess sie beim ersten Zeichnen neu übersetzen muss (kostet ~0,4–0,6 s). Aktiv nur, wenn
++//! `SERVO_SHADER_CACHE` auf einen beschreibbaren Ordner zeigt.
++
++use std::hash::{DefaultHasher, Hash, Hasher};
++use std::path::PathBuf;
++use std::rc::Rc;
++use std::sync::Arc;
++
++use log::warn;
++use webrender::{ProgramBinary, ProgramCache, ProgramCacheObserver, ProgramSourceDigest};
++
++/// Cache für diesen Grafiktreiber. Binärdaten passen nur zu genau dem Treiber, der sie
++/// erzeugt hat – deshalb ein Unterordner je Renderer- und Versionskennung (bei ANGLE stehen
++/// GPU und Treiberversion im Renderer-Namen). Passt eine Datei trotzdem nicht, schlägt das
++/// Laden fehl, WebRender übersetzt neu und die Datei wird gelöscht.
++pub(crate) fn create(renderer: &str, version: &str) -> Option<Rc<ProgramCache>> {
++    let base = std::env::var_os("SERVO_SHADER_CACHE")?;
++    let mut hasher = DefaultHasher::new();
++    (renderer, version, env!("CARGO_PKG_VERSION")).hash(&mut hasher);
++    let dir = PathBuf::from(base).join(format!("{:016x}", hasher.finish()));
++    if let Err(e) = std::fs::create_dir_all(&dir) {
++        warn!("Shader-Cache {}: {e}", dir.display());
++        return None;
++    }
++    Some(ProgramCache::new(Some(Box::new(DiskCache { dir }))))
++}
++
++struct DiskCache {
++    dir: PathBuf,
++}
++
++impl DiskCache {
++    fn path(&self, digest: &ProgramSourceDigest) -> PathBuf {
++        self.dir.join(format!("{digest}.bin"))
++    }
++}
++
++impl ProgramCacheObserver for DiskCache {
++    fn save_shaders_to_disk(&self, entries: Vec<Arc<ProgramBinary>>) {
++        for binary in entries {
++            let path = self.path(binary.source_digest());
++            if path.exists() {
++                continue;
++            }
++            match postcard::to_stdvec(&*binary) {
++                Ok(bytes) => {
++                    // Erst vollständig schreiben, dann umbenennen: nie halbe Dateien.
++                    let tmp = path.with_extension("tmp");
++                    if std::fs::write(&tmp, &bytes).is_ok() && std::fs::rename(&tmp, &path).is_err() {
++                        let _ = std::fs::remove_file(&tmp);
++                    }
++                },
++                Err(e) => warn!("Shader-Cache: {e}"),
++            }
++        }
++    }
++
++    fn set_startup_shaders(&self, _entries: Vec<Arc<ProgramBinary>>) {}
++
++    fn try_load_shader_from_disk(&self, digest: &ProgramSourceDigest, cache: &Rc<ProgramCache>) {
++        let path = self.path(digest);
++        let Ok(bytes) = std::fs::read(&path) else {
++            return;
++        };
++        match postcard::from_bytes::<ProgramBinary>(&bytes) {
++            Ok(binary) if binary.source_digest() == digest => cache.load_program_binary(Arc::new(binary)),
++            _ => {
++                let _ = std::fs::remove_file(&path);
++            },
++        }
++    }
++
++    fn notify_program_binary_failed(&self, binary: &Arc<ProgramBinary>) {
++        let _ = std::fs::remove_file(self.path(binary.source_digest()));
++    }
++}

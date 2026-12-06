@@ -97,18 +97,27 @@ pub struct ServoHost {
 
 impl ServoHost {
     /// Startet den Prozess. `parent` ist das Fenster-Handle (HWND) des Yul-Fensters,
-    /// `filters` Yuls Filter-Cache (Servo liest ihn).
+    /// `data_dir` Yuls Datenordner: darin liest Servo den Filter-Cache (`filters`) und legt
+    /// übersetzte Shader ab (`servo-shaders`, auch im Inkognito-Modus – keine Surf-Daten).
     pub fn spawn(
         exe: &Path,
         parent: isize,
         profile: &Path,
-        filters: &Path,
+        data_dir: &Path,
         events: Events,
         repaint: egui::Context,
         scripts: &[&str],
     ) -> Result<Rc<Self>> {
-        let mut args: Vec<OsString> =
-            vec!["--parent".into(), parent.to_string().into(), "--profile".into(), profile.into()];
+        let filters = &data_dir.join("filters");
+        let shaders = &data_dir.join("servo-shaders");
+        let mut args: Vec<OsString> = vec![
+            "--parent".into(),
+            parent.to_string().into(),
+            "--profile".into(),
+            profile.into(),
+            "--shader-cache".into(),
+            shaders.into(),
+        ];
         // Nur zur Fehlersuche: Servo mit vollen Benutzerrechten.
         let no_sandbox = std::env::var_os("YUL_SERVO_NO_SANDBOX").is_some();
         if no_sandbox {
@@ -131,20 +140,20 @@ impl ServoHost {
             && std::env::var_os("YUL_SERVO_NO_APPCONTAINER").is_none()
             && let Some(job) = &sandbox
         {
-            match spawn_contained(exe, &args, profile, filters, job) {
+            match spawn_contained(exe, &args, profile, filters, shaders, job) {
                 Ok(s) => started = Some(s),
                 Err(e) => log::warn!("Servo im AppContainer: {e:#} – starte ohne"),
             }
         }
         #[cfg(not(windows))]
-        let _ = filters;
+        let _ = (filters, shaders);
         // Mit niedrigen Rechten kann Servo nichts öffnen, was noch die AppContainer-Freigabe
         // erbt (siehe `appcontainer::revoke`): Profil und Programmordner (libEGL.dll) → Absturz,
         // Filter-Cache → Seiten ungefiltert.
         #[cfg(windows)]
         if started.is_none() && !no_sandbox {
             let program = exe.parent().unwrap_or(Path::new("."));
-            for dir in [program, filters, profile].into_iter().filter(|d| d.exists()) {
+            for dir in [program, filters, profile, shaders].into_iter().filter(|d| d.exists()) {
                 if let Err(e) = crate::appcontainer::revoke(dir) {
                     log::warn!("AppContainer-Freigabe von {} entfernen: {e:#}", dir.display());
                 }
@@ -315,6 +324,7 @@ fn spawn_contained(
     args: &[OsString],
     profile: &Path,
     filters: &Path,
+    shaders: &Path,
     job: &crate::job::Job,
 ) -> Result<Started> {
     use crate::appcontainer::{Access, spawn};
@@ -323,9 +333,15 @@ fn spawn_contained(
     let _ = std::fs::remove_dir_all(profile.join(UPLOADS));
     std::fs::create_dir_all(&tmp).context("Servo-Profil anlegen")?;
     std::fs::create_dir_all(filters).context("Filter-Ordner anlegen")?;
+    std::fs::create_dir_all(shaders).context("Shader-Ordner anlegen")?;
     let dir = exe.parent().unwrap_or(Path::new("."));
     let args: Vec<&std::ffi::OsStr> = args.iter().map(OsString::as_os_str).collect();
-    let grants = [(dir, Access::ReadExecute), (filters, Access::ReadExecute), (profile, Access::Full)];
+    let grants = [
+        (dir, Access::ReadExecute),
+        (filters, Access::ReadExecute),
+        (profile, Access::Full),
+        (shaders, Access::Full),
+    ];
     let env = [("TEMP", tmp.as_os_str()), ("TMP", tmp.as_os_str()), ("RUST_BACKTRACE", "1".as_ref())];
     // Fehlerausgaben (Panics) für die Fehlersuche; wird bei jedem Start neu angelegt.
     let stderr = tmp.join("servo-stderr.log");

@@ -1,6 +1,6 @@
 # Yul – offene Aufgaben
 
-Stand: 4. Dezember 2026. Die Phasen 1–6 aus `SPEC.md` sind umgesetzt; hier steht, was danach kommt.
+Stand: 6. Dezember 2026. Die Phasen 1–6 aus `SPEC.md` sind umgesetzt; hier steht, was danach kommt.
 
 ## Wünsche aus dem Alltagstest
 
@@ -44,7 +44,8 @@ Stand: 4. Dezember 2026. Die Phasen 1–6 aus `SPEC.md` sind umgesetzt; hier ste
 
 ## Allgemein
 
-- [ ] Messziele aus SPEC §4 nachprüfen (Kaltstart < 400 ms, RAM < 120 MB, Prerender-Hit-Rate)
+- [x] Kaltstart und RAM (SPEC §4, gemessen am 6. Dezember 2026, frisches Profil, je 5 Starts): Mit DX12 brauchte Yul **2,4 s** bis zur Omnibox und **~210 MB** – wgpu legt beim Start auf jeder Grafikkarte testweise ein D3D12-Gerät an und lädt dabei auch den NVIDIA-Treiber, obwohl am Ende die Intel-GPU zeichnet (Vulkan: 3,1 s, ~370 MB). Jetzt zeichnet Yul unter Windows mit OpenGL: **165–190 ms** und **~105 MB** (Yul-Prozess; samt WebView2-Prozessen ~400 MB). Im Leerlauf kein messbarer Mehrverbrauch der NVIDIA-GPU. Startet OpenGL auf einem Rechner nicht, startet Yul sich selbst mit DX12 neu; `WGPU_BACKEND=dx12` erzwingt DX12. Geprüft: Leiste, Engine B, Servo, Maximieren/Wiederherstellen. Der DX12-Rückfall selbst ließ sich hier nicht auslösen.
+- [ ] Übrige Messziele aus SPEC §4: Snapshot wiederherstellen < 50 ms, Navigation aus dem Prerender-Pool < 16 ms, Prerender-Hit-Rate > 30 %, blockierte Drittanbieter-Requests > 40 % (Werte stehen im Debug-Panel Strg+Shift+D; brauchen echtes Surfen).
 - [x] Servo und IPv6: Servo probierte die Adressen einer Seite strikt nacheinander (Happy Eyeballs abgeschaltet, 15 s Timeout geteilt durch die Zahl der Adressen; WebSockets ganz ohne Timeout). Bei kaputtem IPv6 also ~7,5 s Verzögerung pro Verbindung. Jetzt per Patch `servo-host/patches/happy-eyeballs.patch` (wendet `servo-host\build.ps1` an): nach 300 ms parallel IPv4, WebSockets über denselben Connector. Getestet: IPv6 wird weiter genutzt, wenn es geht (Wikipedia), WebSocket-Echo, Seiten. Kaputtes IPv6 selbst ließ sich hier ohne Adminrechte nicht nachstellen. Der frühere example.org-Fehler tritt nicht mehr auf.
 - [ ] Kompat-Liste erweitern
 - [ ] Lokale KI unter Windows einmal echt herunterladen und starten

@@ -11,7 +11,7 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use egui::{Color32, RichText};
+use egui::RichText;
 use yul_core::AiMode;
 use yul_core::ai::{self, Message};
 
@@ -240,7 +240,7 @@ impl Yul {
                     );
                 }
                 AiState::Failed(e) => {
-                    ui.colored_label(Color32::LIGHT_RED, e);
+                    ui.colored_label(crate::theme::DANGER, e);
                     ui.label(RichText::new(format!("Endpunkt: {}", panel.source)).small().weak());
                     // Lokal ohne erreichbaren Server: anbieten, ein Modell einzurichten.
                     if offer_setup {

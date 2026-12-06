@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
-use egui::{Color32, RichText};
+use egui::RichText;
 use yul_core::AiMode;
 use yul_core::localai::{self, PARTS};
 
@@ -197,7 +197,7 @@ impl Yul {
                     .small(),
                 );
                 if !enough {
-                    ui.colored_label(Color32::LIGHT_RED, "Zu wenig Platz – bitte einen Ordner auf einem anderen Laufwerk wählen (z. B. D:\\Yul-KI).");
+                    ui.colored_label(crate::theme::DANGER, "Zu wenig Platz – bitte einen Ordner auf einem anderen Laufwerk wählen (z. B. D:\\Yul-KI).");
                 }
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
@@ -212,7 +212,7 @@ impl Yul {
             Some((progress, cancel)) => {
                 let p = progress.lock().map(|p| p.clone()).unwrap_or_default();
                 if let Some(e) = &p.error {
-                    ui.colored_label(Color32::LIGHT_RED, e);
+                    ui.colored_label(crate::theme::DANGER, e);
                     ui.horizontal(|ui| {
                         if ui.button("Noch einmal versuchen").clicked() {
                             start = true;

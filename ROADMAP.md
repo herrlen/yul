@@ -40,7 +40,7 @@ Ziel: Yul sieht überall gleich aus – schwarzer Browser, Orange als Akzent fü
 - [x] Kontrast berechnet: Schwarz auf Orange 8,9:1, Blau 8:1, Rot 6,4:1, Grün >8:1; gedämpfter Text auf Schwarz 6,1:1; Orange auf Dunkel-Orange 5,6:1 (alle ≥ WCAG AA), Farbe nie als einziges Signal (Text/Symbol dazu).
 - [x] Vorher/Nachher-Screenshots von Leiste, Menü, Stapel, Einstellungen und Debug-Panel in `docs/design/` (Linux-Testbuild unter Xvfb, Engine abgeschaltet – daher ohne Webseite).
 - [x] Servo neu gebaut (ab v0.1.20), Fehlerseiten in Servo angesehen (6. 12. 2026, Testprofil): expired.badssl.com zeigt „Diese Verbindung ist nicht sicher“, eine nicht existierende Adresse „Seite nicht erreichbar“ – schwarz, rote Überschrift, oranger Knopf, deutscher Text.
-- [ ] Unter Windows mit echter Seite ansehen (Schilder A/B, Rückfall, „Filter voll“, Stapel mit Bildern, Fensterrahmen).
+- [x] Unter Windows mit echter Seite angesehen (6. 12. 2026, Testprofil, per UI Automation und Bildschirmfoto): Schild B blau, nach Servo-Absturz automatisch B in Orange („Automatisch gewechselt: Engine A abgestürzt“); „Filter voll“ rot (Wikipedia als „vollständig laden“ eingetragen); Stapel mit vier Vorschaubildern, „Stapel“-Schild orange, gewählte Karte orange umrandet; Fensterrahmen und Omnibox orange.
 
 ## Mac (siehe `.github/workflows/mac.yml`)
 

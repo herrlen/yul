@@ -9,7 +9,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::snapshot::Snapshot;
 
 /// Aktuelle Schema-Version (PRAGMA user_version).
-const SCHEMA_VERSION: i32 = 6;
+const SCHEMA_VERSION: i32 = 7;
 /// So viel Seitentext kommt in den Suchindex (Zeichen).
 const MAX_INDEX_CHARS: usize = 20_000;
 
@@ -155,6 +155,19 @@ impl Store {
                  );",
             )?;
         }
+        if version < 7 {
+            // Vorhersage pro Seite: die Domain allein verteilt sich auf großen Seiten auf zu
+            // viele Ziele. Ohne Tageszeit, sonst wären es pro Seite zu wenige Daten.
+            self.conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS page_transitions (
+                     from_url  TEXT NOT NULL,
+                     to_url    TEXT NOT NULL,
+                     count     INTEGER NOT NULL,
+                     last      INTEGER NOT NULL,
+                     PRIMARY KEY (from_url, to_url)
+                 );",
+            )?;
+        }
         self.conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(())
     }
@@ -218,13 +231,14 @@ impl Store {
 
     /// Löscht den gesamten Verlauf (samt gelernter Übergänge für die Vorhersage).
     pub fn clear_history(&self) -> Result<()> {
-        self.conn.execute_batch("DELETE FROM history; DELETE FROM transitions;")?;
+        self.conn.execute_batch("DELETE FROM history; DELETE FROM transitions; DELETE FROM page_transitions;")?;
         Ok(())
     }
 
     // ---------- Vorhersage ----------
 
-    /// Merkt sich: von `from` (Seite) ging es zu `to` – zur Tageszeit `bucket`.
+    /// Merkt sich: von `from` (Seite) ging es zu `to` – je Domain zur Tageszeit `bucket`
+    /// und je Seite (ohne Tageszeit).
     pub fn record_transition(&self, from: &str, to: &str, bucket: u8) -> Result<()> {
         if !is_recordable(from) || !is_recordable(to) {
             return Ok(());
@@ -239,7 +253,36 @@ impl Store {
              ON CONFLICT(from_site, bucket, to_url) DO UPDATE SET count = count + 1, last = ?4",
             params![site, bucket, to, now_ms()],
         )?;
+        self.conn.execute(
+            "INSERT INTO page_transitions (from_url, to_url, count, last) VALUES (?1, ?2, 1, ?3)
+             ON CONFLICT(from_url, to_url) DO UPDATE SET count = count + 1, last = ?3",
+            params![crate::predict::normalize(from), to, now_ms()],
+        )?;
         Ok(())
+    }
+
+    /// Die häufigsten Ziele von der Seite `from` (ohne Fragment), geschätzt wie
+    /// [`Self::transition_probs`].
+    pub fn page_transition_probs(&self, from: &str, limit: usize) -> Result<Vec<(String, f64)>> {
+        let from = crate::predict::normalize(from);
+        let total: i64 = self.conn.query_row(
+            "SELECT coalesce(sum(count), 0) FROM page_transitions WHERE from_url = ?1",
+            params![from],
+            |r| r.get(0),
+        )?;
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT to_url, count FROM page_transitions WHERE from_url = ?1
+             ORDER BY count DESC, last DESC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![from, limit as i64], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+        })?;
+        let denom = (total + 1) as f64;
+        Ok(rows
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .into_iter()
+            .map(|(u, c)| (u, c as f64 / denom))
+            .collect())
     }
 
     /// Die häufigsten Ziele von `site` zur Tageszeit `bucket` mit geschätzter
@@ -697,8 +740,13 @@ mod tests {
         assert_eq!(p[0].0, "https://news.test/b");
         assert!((p[0].1 - 2.0 / 3.0).abs() < 1e-9);
         assert_eq!(s.transition_probs("news.test", 2, 10)?.len(), 1);
+        // Pro Seite: nur Übergänge genau dieser Seite, Fragment egal.
+        let p = s.page_transition_probs("https://www.news.test/a#x", 10)?;
+        assert_eq!(p, [("https://news.test/b".to_owned(), 0.5)]);
+        assert!(s.page_transition_probs("https://news.test/zzz", 10)?.is_empty());
         s.clear_history()?;
         assert!(s.transition_probs("news.test", 1, 10)?.is_empty());
+        assert!(s.page_transition_probs("https://news.test/a", 10)?.is_empty());
         Ok(())
     }
 

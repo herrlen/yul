@@ -1,7 +1,9 @@
 //! Vorhersage der nächsten Seite (Punkt 2) – immer lokal, kein LLM.
 //!
 //! - **Modell:** Häufigkeiten aus dem eigenen Verlauf: `(Domain der aktuellen Seite,
-//!   Tageszeit) → nächste URL` (Tabelle `transitions`, siehe [`Store::record_transition`]).
+//!   Tageszeit) → nächste URL` (Tabelle `transitions`) und `aktuelle Seite → nächste URL`
+//!   (Tabelle `page_transitions`, siehe [`Store::record_transition`]); es zählt der höhere
+//!   Wert. Die Domain allein verteilt sich auf großen Seiten auf zu viele Ziele.
 //! - **Live-Signale:** Maus verharrt über einem Link, Link im sichtbaren Bereich,
 //!   Omnibox-Eingabe passt zu einem Verlaufseintrag.
 //! - **Score** = `1 − (1 − Modell) × (1 − Signal)`. Abweichung von der SPEC („Modell ×
@@ -87,9 +89,15 @@ pub struct Candidate {
 /// `signals`: Live-Signale (URL, Art); mehrere für dieselbe URL zählen mit dem stärksten.
 pub fn candidates(store: &Store, current: &str, bucket: u8, signals: &[(String, Signal)]) -> Vec<Candidate> {
     let here = normalize(current);
-    let model = site_of_url(current)
+    let mut model = site_of_url(current)
         .and_then(|site| store.transition_probs(&site, bucket, 20).ok())
         .unwrap_or_default();
+    for (url, p) in store.page_transition_probs(current, 20).unwrap_or_default() {
+        match model.iter_mut().find(|(u, _)| normalize(u) == url) {
+            Some(m) => m.1 = m.1.max(p),
+            None => model.push((url, p)),
+        }
+    }
 
     let mut out: Vec<Candidate> = Vec::new();
     let mut consider = |url: &str, p: f64, s: f64| {
@@ -165,8 +173,10 @@ mod tests {
         assert_eq!(c.len(), 1);
         assert_eq!(c[0].url, "https://news.test/sport");
 
-        // Andere Tageszeit: kein Modell.
-        assert!(candidates(&store, "https://news.test/", 3, &[]).is_empty());
+        // Andere Tageszeit: das Domain-Modell schweigt, das Seiten-Modell nicht – aber nur
+        // für genau diese Seite.
+        assert_eq!(candidates(&store, "https://news.test/", 3, &[]), c);
+        assert!(candidates(&store, "https://news.test/politik", 3, &[]).is_empty());
 
         // Verharren über einem unbekannten Link reicht; die aktuelle Seite und Aktionen nie.
         let sig = vec![
@@ -178,5 +188,23 @@ mod tests {
         let c = candidates(&store, "https://news.test/", 2, &sig);
         let urls: Vec<&str> = c.iter().map(|c| c.url.as_str()).collect();
         assert_eq!(urls, ["https://news.test/sport", "https://other.test/a"]);
+    }
+
+    #[test]
+    fn candidates_per_page() {
+        let store = Store::open_in_memory().unwrap();
+        // Auf der Domain verteilt sich alles, aber von /start geht es immer zu /mail.
+        for i in 0..10 {
+            store.record_transition(&format!("https://web.test/artikel/{i}"), &format!("https://web.test/x{i}"), 1).unwrap();
+        }
+        for _ in 0..2 {
+            store.record_transition("https://web.test/start", "https://web.test/mail", 1).unwrap();
+        }
+        // Seite: 2/3 ≥ 0,6, Domain: 2/13 – zu jeder Tageszeit, nur von /start.
+        let c = candidates(&store, "https://web.test/start#oben", 3, &[]);
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].url, "https://web.test/mail");
+        assert!((c[0].score - 2.0 / 3.0).abs() < 1e-9);
+        assert!(candidates(&store, "https://web.test/artikel/1", 1, &[]).is_empty());
     }
 }

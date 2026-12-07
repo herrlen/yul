@@ -72,6 +72,15 @@ impl Yul {
             return;
         }
         self.pool_stats.navigations += 1;
+        let ps = &self.pool_stats;
+        let s = &self.compiler.borrow().session;
+        log::info!(
+            "Navigation {}: {} aus dem Vorlade-Pool; Drittanbieter-Requests der Sitzung: {} von {} blockiert",
+            ps.navigations,
+            ps.hits,
+            s.blocked_third_party,
+            s.third_party
+        );
         if is_web(from)
             && let Err(e) = self.store.record_transition(from, to, predict::hour_bucket(local_hour()))
         {
@@ -262,6 +271,7 @@ impl Yul {
         self.pool.borrow_mut().remove(&key);
         let old = self.active;
         let from = self.current_url.clone();
+        let back_to = self.page(old).and_then(|p| p.snap);
 
         self.reveal = None;
         self.pending_restore = None;
@@ -274,6 +284,7 @@ impl Yul {
         }
         if let Some(p) = self.page_mut(v) {
             p.prerender = None;
+            p.back_to = back_to;
         }
         // Gemessen wird bis zum Sichtbarschalten (siehe `place_webview`); Datenbank und
         // Aufräumen folgen danach ([`Self::finish_adopt`]).

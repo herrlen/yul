@@ -677,7 +677,14 @@ impl State {
                     view.delegate.load(wv, url);
                 }
             },
-            "back" => drop(wv.go_back(1)),
+            "back" => {
+                if wv.can_go_back() {
+                    drop(wv.go_back(1));
+                } else {
+                    // Yul holt dann die Seite zurück, von der aus diese Ansicht geöffnet wurde.
+                    emit(json!({"t": "no_back", "id": id}));
+                }
+            },
             "forward" => drop(wv.go_forward(1)),
             "reload" => wv.reload(),
             "eval" => {

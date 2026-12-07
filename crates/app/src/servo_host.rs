@@ -628,6 +628,7 @@ fn read_events(
                 send(id, EngineEvent::Crashed(text("reason")));
             }
             "use_prerender" => send(id, EngineEvent::UsePrerender(text("url"))),
+            "no_back" => send(id, EngineEvent::NoBack),
             "filters_loaded" => log::info!("Servo: Filter geladen ({} Regeln, {} ms)", v["rules"], v["ms"]),
             "filter_stats" => {
                 let page = serde_json::from_value::<PageStats>(v["page"].clone());

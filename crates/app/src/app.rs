@@ -104,6 +104,9 @@ struct Page {
     health_at: Option<Instant>,
     /// Unsichtbar vorgeladen (noch kein Stapel-Eintrag, zählt nicht im Verlauf).
     prerender: Option<Prerender>,
+    /// Stapel-Eintrag der Seite, von der aus diese Ansicht eingeblendet wurde (Vorladung):
+    /// Die Ansicht hat deren Verlauf nicht – „Zurück“ am Anfang holt diesen Eintrag zurück.
+    back_to: Option<i64>,
 }
 
 /// Ergebnis der letzten Aufnahme der sichtbaren Seite.
@@ -549,6 +552,7 @@ impl Yul {
             route,
             health_at: None,
             prerender: None,
+            back_to: None,
         });
         id
     }
@@ -769,6 +773,7 @@ impl Yul {
                     c.set_page_stats(view, page);
                     c.add_session(&session);
                 }
+                EngineEvent::NoBack => self.back_out(view),
                 EngineEvent::Hover(url) => self.on_hover(view, url),
                 EngineEvent::Links(links) => self.on_links(view, links),
                 EngineEvent::UsePrerender(url) if active => {
@@ -1266,6 +1271,20 @@ impl Yul {
         self.omnibox.clear();
     }
 
+    /// „Zurück“ am Anfang des Verlaufs einer Ansicht: War sie eine Vorladung, die Seite
+    /// zurückholen, von der aus sie geöffnet wurde (wie ein normales Zurück).
+    fn back_out(&mut self, view: ViewId) {
+        if view != self.active {
+            return;
+        }
+        let Some(id) = self.page(view).and_then(|p| p.back_to) else { return };
+        if !self.store.snapshot_ids().unwrap_or_default().contains(&id) {
+            return; // Eintrag inzwischen aus dem Stapel entfernt
+        }
+        log::info!("Zurück über den Anfang der Ansicht [{view}] → Stapel-Eintrag {id}");
+        self.restore_entry(id);
+    }
+
     /// Eintrag aus dem Stapel zurückholen.
     fn restore_entry(&mut self, id: i64) {
         let t = Instant::now();
@@ -1287,6 +1306,7 @@ impl Yul {
             self.set_current(Some(id));
             let _ = self.store.set_snapshot_parked_ms(id, now_ms());
             self.last_restore = Some(t.elapsed());
+            log::info!("Wiederhergestellt [{v}] live nach {} µs", t.elapsed().as_micros());
             self.with_engine(WebEngine::focus);
             return;
         }
@@ -1357,6 +1377,18 @@ impl Yul {
             && !self.loading
         {
             self.auto_capture_at = Some(now + AUTO_CAPTURE_EVERY);
+            {
+                let c = self.compiler.borrow();
+                let (p, s) = (c.page(), &c.session);
+                log::info!(
+                    "Filter [{}]: Seite {} von {} Drittanbieter-Requests blockiert, Sitzung {} von {}",
+                    self.active,
+                    p.blocked_third_party,
+                    p.third_party,
+                    s.blocked_third_party,
+                    s.third_party
+                );
+            }
             self.begin_capture(self.active, true);
         }
 
@@ -1511,7 +1543,11 @@ impl Yul {
                     self.start_ai(AiKind::Summarize);
                 }
             }
-            Action::Back => self.with_engine(WebEngine::back),
+            Action::Back => {
+                if self.active_page().is_some_and(|p| !p.engine.back()) {
+                    self.back_out(self.active);
+                }
+            }
             Action::Forward => self.with_engine(WebEngine::forward),
             Action::Reload => self.with_engine(WebEngine::reload),
         }
@@ -2542,6 +2578,7 @@ impl Yul {
                 self.first_paint_snapshot = Some(self.t0.elapsed());
             } else {
                 self.last_restore = Some(r.started.elapsed());
+                log::info!("Wiederhergestellt: Bild sichtbar nach {} µs", r.started.elapsed().as_micros());
             }
         }
     }

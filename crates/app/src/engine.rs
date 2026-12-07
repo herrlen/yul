@@ -57,13 +57,17 @@ pub enum EngineEvent {
     Links(Vec<String>),
     /// Die Seite wollte zu einer vorgeladenen URL – Navigation abgebrochen, Yul schaltet um.
     UsePrerender(String),
+    /// „Zurück“ ging nicht: die Ansicht hat keinen früheren Eintrag (Servo meldet das
+    /// nachträglich, WebView2 sofort über den Rückgabewert von [`WebEngine::back`]).
+    NoBack,
 }
 
 /// Vorgeladene Seiten: normalisierte URL → Ansicht, die sie zeigt. Der Navigations-Handler
 /// jeder WebView fängt Sprünge dorthin ab (siehe [`EngineEvent::UsePrerender`]).
 pub type Pool = Rc<RefCell<std::collections::HashMap<String, ViewId>>>;
 
-/// Live-Signale für die Vorhersage (Punkt 2): Maus > 150 ms über einem Link, sichtbare Links
+/// Live-Signale für die Vorhersage (Punkt 2): Maus > 150 ms über einem Link (oder Tastaturfokus
+/// darauf), sichtbare Links
 /// nach dem Laden und nach dem Scrollen. Nur Links, die im selben Fenster öffnen.
 const PREDICT_SCRIPT: &str = r#"
 (() => {
@@ -73,13 +77,16 @@ const PREDICT_SCRIPT: &str = r#"
     return /^https?:/.test(a.href) ? a.href : null;
   };
   let timer = null, current = null;
-  document.addEventListener('mouseover', (e) => {
+  const dwell = (e) => {
     const u = link(e.target);
     if (u === current) return;
     current = u;
     clearTimeout(timer);
     if (u) timer = setTimeout(() => window.ipc.postMessage('hover:' + u), 150);
-  }, true);
+  };
+  document.addEventListener('mouseover', dwell, true);
+  // Tastatur und Bildschirmleser: Fokus auf einem Link zählt wie Verharren der Maus.
+  document.addEventListener('focusin', dwell, true);
   let st = null;
   const report = () => {
     const out = new Set(), h = innerHeight, w = innerWidth;
@@ -260,6 +267,34 @@ pub const PAGE_SCRIPTS: [&str; 6] =
     [SHORTCUT_SCRIPT, compiler::COSMETIC_JS, SNAPSHOT_JS, HEALTH_JS, PREDICT_SCRIPT, TIMING_SCRIPT];
 #[cfg(windows)]
 pub const PAGE_SCRIPTS: [&str; 5] = [compiler::COSMETIC_JS, SNAPSHOT_JS, HEALTH_JS, PREDICT_SCRIPT, TIMING_SCRIPT];
+
+/// Hat die WebView einen früheren Eintrag? Im Zweifel `true` (dann entscheidet `history.back()`).
+fn can_go_back(view: &WebView) -> bool {
+    #[cfg(windows)]
+    {
+        use wry::WebViewExtWindows;
+        let mut can = windows::core::BOOL(1);
+        // SAFETY: CanGoBack schreibt nur in die übergebene Variable.
+        if unsafe { view.webview().CanGoBack(&mut can) }.is_ok() {
+            return can.as_bool();
+        }
+        true
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use wry::WebViewExtMacOS;
+        // SAFETY: einfache Abfrage auf dem Hauptthread (Yul ruft das nur aus der UI auf).
+        #[allow(unused_unsafe)]
+        unsafe {
+            view.webview().canGoBack()
+        }
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = view;
+        true
+    }
+}
 
 /// WebView2-Ereignisse, die eine Seite nicht vortäuschen kann:
 /// - Yul-Kürzel aus `AcceleratorKeyPressed` (kommt vom Browserprozess, nicht aus der Seite;
@@ -723,10 +758,21 @@ impl WebEngine {
         }
     }
 
-    pub fn back(&self) {
+    /// Einen Schritt zurück. `false` = die Ansicht hat sicher keinen früheren Eintrag
+    /// (Servo prüft das selbst und meldet dann [`EngineEvent::NoBack`]).
+    pub fn back(&self) -> bool {
         match &self.backend {
-            Backend::Wry(v) => drop(v.evaluate_script("history.back()")),
-            Backend::Servo(s) => s.back(),
+            Backend::Wry(v) => {
+                if !can_go_back(v) {
+                    return false;
+                }
+                drop(v.evaluate_script("history.back()"));
+                true
+            }
+            Backend::Servo(s) => {
+                s.back();
+                true
+            }
         }
     }
 

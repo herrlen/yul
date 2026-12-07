@@ -195,7 +195,7 @@ Jede Phase endet mit einem lauffähigen Build. Engine B kommt bewusst zuerst: so
 | Snapshot wiederherstellen (sichtbar) | < 50 ms |
 | Navigation aus Prerender-Pool | < 16 ms |
 | Prerender-Hit-Rate | > 30 % |
-| Blockierte Drittanbieter-Requests | > 40 % auf Top-100-DE-Seiten |
+| Geladene Drittanbieter-Requests ggü. ohne Filter | um > 40 % verringert auf Top-100-DE-Seiten |
 
 ---
 

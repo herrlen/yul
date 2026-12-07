@@ -14,5 +14,8 @@
 ! Werbung, die EasyList/EasyList Germany durchlassen (gemessen 7. 12. 2026)
 ! Werbebibliothek von Axel Springer (computerbild.de, bild.de, welt.de)
 ||asadcdn.com/adlib/$third-party
-! Verschleierte Werbe-Wiedereinspielung mit wechselnden Subdomains
+! Verschleierte Werbe-Wiedereinspielung: Domain wechselt (amusedrock.info, joyouscocoa.com …),
+! der Pfad nicht: /session/xxx/xxx/xxx/www.seite.de/ijk/qwhvi331…
 ||amusedrock.info^$third-party
+||joyouscocoa.com^$third-party
+/\/session\/(?:[a-z0-9]{3}\/){3,6}[a-z0-9.-]+\/[a-z]{3}\/qwhvi331/$third-party

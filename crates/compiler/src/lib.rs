@@ -570,6 +570,10 @@ mod tests {
         for (u, k) in blocked {
             assert_eq!(c.check_request(0, u, k), Verdict::BlockFilter, "{u}");
         }
+        // Derselbe Dienst unter einer noch unbekannten Domain: am Pfad erkannt.
+        let u = "https://0.stg.ruin.neu-unbekannt.com/session/uk5/z11/ns9/kv7/www.welt.de/ijk/qwhvi331tyxywywt3c";
+        assert_eq!(c.check_request(0, u, ResourceType::Script), Verdict::BlockFilter);
+        assert_eq!(c.check_request(0, "https://api.other.test/session/abc/def/ghi/login", ResourceType::Xhr), Verdict::Allow);
         // Rest von asadcdn (z. B. Währungsdaten) bleibt.
         assert_eq!(c.check_request(0, "https://www.asadcdn.com/pec/currency.js", ResourceType::Script), Verdict::Allow);
     }

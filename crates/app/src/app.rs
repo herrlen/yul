@@ -697,12 +697,27 @@ impl Yul {
                     self.nav_started = Some(Instant::now());
                     match &snap {
                         Some(s) => {
+                            let _ = self.store.add_snapshot_visit(s.id);
                             self.pending_restore = Some((view, s.restore_script()));
                             self.set_entry(view, Some(s.id), &s.title);
                         }
                         None => {
-                            let id = self.store.create_snapshot(url, kind.letter()).ok();
-                            self.set_entry(view, id, "");
+                            // Startseite schon im Stapel (vom letzten Start)? Dann diesen Eintrag
+                            // weiterführen statt bei jedem Start einen neuen anzulegen.
+                            let existing = self.store.snapshot_by_url(url).ok().flatten();
+                            let id = match existing {
+                                Some(id) => {
+                                    let _ = self.store.add_snapshot_visit(id);
+                                    let _ = self.store.set_snapshot_parked_ms(id, now_ms());
+                                    Some(id)
+                                }
+                                None => self.store.create_snapshot(url, kind.letter()).ok(),
+                            };
+                            let title = existing
+                                .and_then(|id| self.store.snapshot(id).ok().flatten())
+                                .map(|s| s.title)
+                                .unwrap_or_default();
+                            self.set_entry(view, id, &title);
                         }
                     }
                 }

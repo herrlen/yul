@@ -1,6 +1,6 @@
 [Adblock Plus 2.0]
 ! Title: Yul
-! Eigene Ergänzungen zu EasyList/EasyPrivacy. Nur Drittanbieter, nur reine Tracker.
+! Eigene Ergänzungen zu EasyList/EasyPrivacy. Nur Drittanbieter, nur reine Tracker und Werbung.
 ! Session-Recorder
 ||hotjar.com^$third-party
 ||clarity.ms^$third-party
@@ -11,3 +11,8 @@
 ! Fehler-Telemetrie fremder Seiten
 ||browser.sentry-cdn.com^$third-party
 ||ingest.sentry.io^$third-party
+! Werbung, die EasyList/EasyList Germany durchlassen (gemessen 7. 12. 2026)
+! Werbebibliothek von Axel Springer (computerbild.de, bild.de, welt.de)
+||asadcdn.com/adlib/$third-party
+! Verschleierte Werbe-Wiedereinspielung mit wechselnden Subdomains
+||amusedrock.info^$third-party

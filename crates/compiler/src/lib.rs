@@ -339,9 +339,10 @@ impl Compiler {
         let kind = if kind == ResourceType::Document { ResourceType::Subdocument } else { kind };
         let req_site = party::site_of_host(&host);
         let page_site = page.stats.site.clone();
-        let third = page_site.as_deref().is_some_and(|s| req_site != s);
-        // Für das Budget zählen eigene CDNs des Betreibers als Erstanbieter („First-Party nie“).
-        let budget_counts = third && !page_site.as_deref().is_some_and(|s| party::related_sites(&req_site, s));
+        // Drittanbieter = fremder Betreiber. Eigene CDNs (`chefkoch-cdn.de`, `tstat.net` bei
+        // t-online) zählen als Erstanbieter – fürs Budget („First-Party nie“) und für die
+        // Messgröße „blockierte Drittanbieter-Requests“.
+        let third = page_site.as_deref().is_some_and(|s| !party::same_operator(&host, &req_site, s));
         let over_budget = page.stats.third_party_js_bytes >= budget_bytes;
         let source = if page.stats.url.is_empty() { url.to_owned() } else { page.stats.url.clone() };
 
@@ -349,7 +350,7 @@ impl Compiler {
             Verdict::Allow
         } else if self.filter_blocks(url, &source, kind) {
             Verdict::BlockFilter
-        } else if kind == ResourceType::Script && budget_counts && over_budget {
+        } else if kind == ResourceType::Script && third && over_budget {
             Verdict::BlockBudget
         } else {
             Verdict::Allow
@@ -377,7 +378,7 @@ impl Compiler {
         }
         match verdict {
             Verdict::Allow => {
-                if kind == ResourceType::Script && budget_counts {
+                if kind == ResourceType::Script && third {
                     page.pending_scripts.insert(url.to_owned());
                 }
             }
@@ -495,7 +496,7 @@ mod tests {
         let mut set = FilterSet::new(false);
         set.add_filter_list(rules.to_owned(), ParseOptions::default());
         let mut c = Compiler::new(true, 1); // 1 KB Budget
-        c.set_engine(Engine::new_with_filter_set(set), ListsInfo { built_at: 0, lists: vec![], load_ms: 0, from_cache: false });
+        c.set_engine(Engine::new_with_filter_set(set), ListsInfo { built_at: 0, lists: vec![], yul_list: 0, load_ms: 0, from_cache: false });
         c
     }
 
@@ -548,8 +549,29 @@ mod tests {
             c.on_response(0, &u, Some(1_000_000));
         }
         assert_eq!(c.page().third_party_js_bytes, 0);
-        // Für die Statistik bleibt es Drittanbieter (strenge eTLD+1-Definition).
-        assert_eq!(c.page().third_party, 5);
+        // Auch für die Statistik kein Drittanbieter.
+        assert_eq!(c.page().third_party, 0);
+        // Bekanntes CDN ohne Namensähnlichkeit (t-online → tstat.net).
+        c.begin_page(0, "https://www.t-online.de/");
+        assert_eq!(c.check_request(0, "https://s.tstat.net/a.jpg", ResourceType::Image), Verdict::Allow);
+        assert_eq!(c.page().third_party, 0);
+    }
+
+    #[test]
+    fn yul_list_closes_known_gaps() {
+        let mut c = compiler(crate::lists::YUL_LIST);
+        c.begin_page(0, "https://www.computerbild.de/");
+        let blocked = [
+            ("https://www.asadcdn.com/adlib/pages/computerbild.js", ResourceType::Script),
+            ("https://www.asadcdn.com/adlib/libmodules/desktop/renderAd.507a0707.js", ResourceType::Script),
+            ("https://mom.amusedrock.info/session/wfg/yg8/nx3/www.computerbild.de/ijk/q", ResourceType::Script),
+            ("https://0.mom.amusedrock.info/session/wfg/yg8/nx3/www.computerbild.de/tyo/q", ResourceType::Xhr),
+        ];
+        for (u, k) in blocked {
+            assert_eq!(c.check_request(0, u, k), Verdict::BlockFilter, "{u}");
+        }
+        // Rest von asadcdn (z. B. Währungsdaten) bleibt.
+        assert_eq!(c.check_request(0, "https://www.asadcdn.com/pec/currency.js", ResourceType::Script), Verdict::Allow);
     }
 
     #[test]

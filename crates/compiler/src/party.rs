@@ -37,6 +37,23 @@ pub fn related_sites(other: &str, page: &str) -> bool {
     p.len() >= 4 && o.starts_with(&p)
 }
 
+/// Eigene CDNs von Seiten, die [`related_sites`] am Namen nicht erkennt:
+/// (Host oder Domain des CDN, Domain der Seite). Nur Inhalte des Betreibers (Bilder, eigenes
+/// JS), keine Werbe- oder Tracking-Dienste.
+const OWN_CDNS: &[(&str, &str)] = &[
+    ("tstat.net", "t-online.de"),
+    ("heise.cloudimg.io", "heise.de"),
+];
+
+/// Gehört ein Request an `req_host` (Domain `req_site`) zum Betreiber der Seite `page`?
+/// Gleiche Domain, [`related_sites`] oder ein bekanntes eigenes CDN.
+pub fn same_operator(req_host: &str, req_site: &str, page: &str) -> bool {
+    related_sites(req_site, page)
+        || OWN_CDNS.iter().any(|&(cdn, owner)| {
+            owner == page && (req_host == cdn || req_host.strip_suffix(cdn).is_some_and(|h| h.ends_with('.')))
+        })
+}
+
 pub fn site_of_url(url: &str) -> Option<String> {
     host_of(url).map(|h| site_of_host(&h))
 }
@@ -64,5 +81,17 @@ mod tests {
         assert!(!related_sites("criteo.net", "chefkoch.de"));
         assert!(!related_sites("webads.de", "web.de"), "zu kurzer Name");
         assert!(!related_sites("t-online.de", "tstat.net"));
+    }
+
+    #[test]
+    fn operator() {
+        assert!(same_operator("www.spiegel.de", "spiegel.de", "spiegel.de"));
+        assert!(same_operator("i.computer-bild.de", "computer-bild.de", "computerbild.de"));
+        assert!(same_operator("s.tstat.net", "tstat.net", "t-online.de"));
+        assert!(same_operator("heise.cloudimg.io", "cloudimg.io", "heise.de"));
+        assert!(!same_operator("other.cloudimg.io", "cloudimg.io", "heise.de"), "fremder Kunde desselben CDN");
+        assert!(!same_operator("s.tstat.net", "tstat.net", "spiegel.de"));
+        assert!(!same_operator("xtstat.net", "xtstat.net", "t-online.de"));
+        assert!(!same_operator("heise.ivwbox.de", "ivwbox.de", "heise.de"), "Reichweitenmessung ist fremd");
     }
 }

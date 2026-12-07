@@ -63,6 +63,10 @@ pub struct ListsInfo {
     /// Unix-Sekunden.
     pub built_at: u64,
     pub lists: Vec<ListInfo>,
+    /// Prüfsumme der eingebauten Yul-Liste beim Kompilieren. Weicht sie ab (neue Yul-Version),
+    /// wird der Cache beim Start neu gebaut statt erst beim nächsten Listen-Update.
+    #[serde(default)]
+    pub yul_list: u64,
     /// Dauer des Ladens (Cache) bzw. Kompilierens in ms – nicht persistiert.
     #[serde(skip)]
     pub load_ms: u64,
@@ -169,6 +173,7 @@ impl ListStore {
         let info = ListsInfo {
             built_at: unix_now(),
             lists,
+            yul_list: yul_list_sum(),
             load_ms: t.elapsed().as_millis() as u64,
             from_cache: false,
         };
@@ -241,7 +246,9 @@ pub fn spawn_updater(
             };
 
             if let Some((e, i)) = store.load_cached() {
-                if !send(FilterUpdate::Ready(Box::new(e), i)) {
+                // Erst den alten Cache nutzen (schneller Start), dann mit neuer Yul-Liste neu bauen.
+                let stale = i.yul_list != yul_list_sum();
+                if !send(FilterUpdate::Ready(Box::new(e), i)) || (stale && store.has_any_list() && !rebuild(&send)) {
                     return;
                 }
             } else if store.has_any_list() && !rebuild(&send) {
@@ -289,6 +296,11 @@ fn count_rules(text: &str) -> usize {
         .count()
 }
 
+/// FNV-1a über die Yul-Liste – stabil über Rust-Versionen hinweg (anders als `DefaultHasher`).
+fn yul_list_sum() -> u64 {
+    YUL_LIST.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
+}
+
 fn unix_now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
@@ -319,6 +331,8 @@ mod tests {
         let (cached, cinfo) = store.load_cached().expect("Cache");
         assert!(cinfo.from_cache);
         assert_eq!(cinfo.lists, info.lists);
+        assert_eq!(cinfo.yul_list, yul_list_sum());
+        assert_ne!(yul_list_sum(), 0);
         assert!(cached.check_network_request(&req).should_block());
         fs::remove_dir_all(store.dir())?;
         Ok(())

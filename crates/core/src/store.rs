@@ -9,7 +9,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::snapshot::Snapshot;
 
 /// Aktuelle Schema-Version (PRAGMA user_version).
-const SCHEMA_VERSION: i32 = 7;
+const SCHEMA_VERSION: i32 = 8;
 /// So viel Seitentext kommt in den Suchindex (Zeichen).
 const MAX_INDEX_CHARS: usize = 20_000;
 
@@ -166,6 +166,15 @@ impl Store {
                      last      INTEGER NOT NULL,
                      PRIMARY KEY (from_url, to_url)
                  );",
+            )?;
+        }
+        if version < 8 {
+            // Stapel: Art der Seite, Besuche, Verweildauer. Kategorie leer = beim Lesen aus der
+            // Adresse bestimmen (alte Einträge).
+            self.conn.execute_batch(
+                "ALTER TABLE snapshots ADD COLUMN category TEXT NOT NULL DEFAULT '';
+                 ALTER TABLE snapshots ADD COLUMN visits INTEGER NOT NULL DEFAULT 1;
+                 ALTER TABLE snapshots ADD COLUMN active_ms INTEGER NOT NULL DEFAULT 0;",
             )?;
         }
         self.conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -335,8 +344,8 @@ impl Store {
     pub fn create_snapshot(&self, url: &str, engine: char) -> Result<i64> {
         let now = now_ms();
         self.conn.execute(
-            "INSERT INTO snapshots (url, engine, created, parked) VALUES (?1, ?2, ?3, ?3)",
-            params![url, engine.to_string(), now],
+            "INSERT INTO snapshots (url, engine, created, parked, category) VALUES (?1, ?2, ?3, ?3, ?4)",
+            params![url, engine.to_string(), now, crate::category::classify(url, "").key()],
         )?;
         let id = self.conn.last_insert_rowid();
         self.index_snapshot(id, "", url, Some(""))?;
@@ -347,8 +356,19 @@ impl Store {
     pub fn save_snapshot(&self, s: &Snapshot) -> Result<()> {
         self.conn.execute(
             "UPDATE snapshots SET url = ?2, title = ?3, favicon = ?4, scroll_x = ?5, scroll_y = ?6,
-                 forms = ?7, engine = ?8, parked = ?9 WHERE id = ?1",
-            params![s.id, s.url, s.title, s.favicon, s.scroll_x, s.scroll_y, s.forms, s.engine.to_string(), now_ms()],
+                 forms = ?7, engine = ?8, parked = ?9, category = ?10 WHERE id = ?1",
+            params![
+                s.id,
+                s.url,
+                s.title,
+                s.favicon,
+                s.scroll_x,
+                s.scroll_y,
+                s.forms,
+                s.engine.to_string(),
+                now_ms(),
+                s.category.key()
+            ],
         )?;
         self.index_snapshot(s.id, &s.title, &s.url, None)
     }
@@ -361,8 +381,16 @@ impl Store {
             "UPDATE snapshots SET url = ?2, title = ?3, parked = ?4 WHERE id = ?1",
             params![id, url, title, now_ms()],
         )?;
-        // Andere Seite im selben Eintrag: alter Text und Embedding gelten nicht mehr.
-        let text = if old_url.as_deref() == Some(url) { None } else { Some("") };
+        // Andere Seite im selben Eintrag: alter Text und Embedding gelten nicht mehr, die Art
+        // der Seite erst mal nach der Adresse (Hinweise aus der Seite kommen beim Parken).
+        let moved = old_url.as_deref() != Some(url);
+        if moved {
+            self.conn.execute(
+                "UPDATE snapshots SET category = ?2 WHERE id = ?1",
+                params![id, crate::category::classify(url, "").key()],
+            )?;
+        }
+        let text = if moved { Some("") } else { None };
         self.index_snapshot(id, title, url, text)
     }
 
@@ -458,6 +486,18 @@ impl Store {
         let text: i64 = self.conn.query_row("SELECT count(*) FROM snapshot_fts WHERE text != ''", [], |r| r.get(0))?;
         let vec: i64 = self.conn.query_row("SELECT count(*) FROM snapshot_vec WHERE model = ?1", [model], |r| r.get(0))?;
         Ok((text, vec))
+    }
+
+    /// Eintrag wurde (wieder) angesehen – aus dem Stapel geholt oder neu geöffnet.
+    pub fn add_snapshot_visit(&self, id: i64) -> Result<()> {
+        self.conn.execute("UPDATE snapshots SET visits = visits + 1 WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    /// Verweildauer eines Eintrags erhöhen.
+    pub fn add_snapshot_time(&self, id: i64, ms: i64) -> Result<()> {
+        self.conn.execute("UPDATE snapshots SET active_ms = active_ms + ?2 WHERE id = ?1", params![id, ms.max(0)])?;
+        Ok(())
     }
 
     pub fn set_snapshot_parked_ms(&self, id: i64, ms: i64) -> Result<()> {
@@ -620,13 +660,17 @@ impl Store {
     }
 }
 
-const SNAP_COLS: &str = "id, url, title, favicon, scroll_x, scroll_y, forms, engine, created, parked";
+const SNAP_COLS: &str =
+    "id, url, title, favicon, scroll_x, scroll_y, forms, engine, created, parked, category, visits, active_ms";
 
 fn snapshot_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Snapshot> {
     let engine: String = r.get(7)?;
+    let url: String = r.get(1)?;
+    let category = crate::category::Category::from_key(&r.get::<_, String>(10)?)
+        .unwrap_or_else(|| crate::category::classify(&url, ""));
     Ok(Snapshot {
         id: r.get(0)?,
-        url: r.get(1)?,
+        url,
         title: r.get(2)?,
         favicon: r.get(3)?,
         scroll_x: r.get(4)?,
@@ -635,6 +679,9 @@ fn snapshot_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Snapshot> {
         engine: engine.chars().next().unwrap_or('B'),
         created_ms: r.get(8)?,
         parked_ms: r.get(9)?,
+        category,
+        visits: r.get(11)?,
+        active_ms: r.get(12)?,
     })
 }
 
@@ -788,6 +835,30 @@ mod tests {
         assert_eq!(s.expired_snapshots(Duration::from_secs(60))?, vec![b]);
         s.delete_snapshot(a)?;
         assert_eq!(s.snapshot_ids()?, vec![b]);
+        Ok(())
+    }
+
+    #[test]
+    fn snapshot_category_visits_time() -> Result<()> {
+        use crate::category::Category;
+        let s = Store::open_in_memory()?;
+        let id = s.create_snapshot("https://www.youtube.com/watch?v=1", 'B')?;
+        let snap = s.snapshot(id)?.unwrap();
+        assert_eq!((snap.category, snap.visits, snap.active_ms), (Category::Video, 1, 0));
+        s.add_snapshot_visit(id)?;
+        s.add_snapshot_time(id, 90_000)?;
+        s.add_snapshot_time(id, -5)?;
+        // Link geklickt: neue Adresse, neue Art; Besuche und Zeit bleiben beim Eintrag.
+        s.set_snapshot_page(id, "https://www.amazon.de/dp/1", "Produkt")?;
+        let mut snap = s.snapshot(id)?.unwrap();
+        assert_eq!((snap.category, snap.visits, snap.active_ms), (Category::Shopping, 2, 90_000));
+        // Beim Parken mit Seitenhinweisen bestimmt.
+        snap.category = Category::Blog;
+        s.save_snapshot(&snap)?;
+        assert_eq!(s.snapshot(id)?.unwrap().category, Category::Blog);
+        // Alte Einträge ohne gespeicherte Art: aus der Adresse.
+        s.conn.execute("UPDATE snapshots SET category = '' WHERE id = ?1", [id])?;
+        assert_eq!(s.snapshot(id)?.unwrap().category, Category::Shopping);
         Ok(())
     }
 

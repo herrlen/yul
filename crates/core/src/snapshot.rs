@@ -12,6 +12,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use serde::Deserialize;
 
+use crate::category::Category;
 use crate::store::Store;
 
 /// Läuft beim Dokumentstart im Hauptframe: stellt `__yulState`/`__yulRestore` bereit.
@@ -46,6 +47,11 @@ pub struct Snapshot {
     pub created_ms: i64,
     /// Zuletzt verlassen bzw. aktualisiert.
     pub parked_ms: i64,
+    pub category: Category,
+    /// Wie oft die Seite geöffnet bzw. aus dem Stapel zurückgeholt wurde.
+    pub visits: u32,
+    /// Wie lange sie insgesamt sichtbar war, während Yul im Vordergrund lag (ms).
+    pub active_ms: i64,
 }
 
 impl Snapshot {
@@ -90,6 +96,9 @@ pub struct PageState {
     /// Sichtbarer Seitentext (gekürzt) – für die KI-Funktionen.
     #[serde(rename = "tx")]
     pub text: String,
+    /// Hinweise auf die Art der Seite (`og:article ld:product video`), siehe [`crate::category`].
+    #[serde(rename = "ki")]
+    pub kind: String,
 }
 
 impl PageState {
@@ -264,6 +273,9 @@ mod tests {
             engine: 'B',
             created_ms: 0,
             parked_ms: 0,
+            category: Category::Other,
+            visits: 1,
+            active_ms: 0,
         };
         let js = snap.restore_script();
         assert!(js.contains(r#""y":640.0"#), "{js}");

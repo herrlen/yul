@@ -88,8 +88,28 @@
       if (!m.muted && m.volume > 0) video = true;
       else muted = true;
     }
+    // Art der Seite (für die Einordnung im Stapel): og:type, schema.org-Typen, großes Video.
+    const kind = [];
+    const og = document.querySelector('meta[property="og:type"]');
+    if (og && og.content) kind.push('og:' + og.content.trim().toLowerCase());
+    const addType = (t) => {
+      for (const x of [].concat(t || [])) if (typeof x === 'string' && kind.length < 20) kind.push('ld:' + x.toLowerCase());
+    };
+    const walk = (o, depth) => {
+      if (!o || typeof o !== 'object' || depth > 3) return;
+      if (Array.isArray(o)) { for (const x of o) walk(x, depth + 1); return; }
+      addType(o['@type']);
+      if (o['@graph']) walk(o['@graph'], depth + 1);
+    };
+    for (const sc of Array.from(document.querySelectorAll('script[type="application/ld+json"]')).slice(0, 10)) {
+      try { walk(JSON.parse(sc.textContent), 0); } catch (_) {}
+    }
+    for (const v of document.querySelectorAll('video')) {
+      const r = v.getBoundingClientRect();
+      if (r.width >= 400 && r.height >= 200) { kind.push('video'); break; }
+    }
     return JSON.stringify({
-      x: scrollX, y: scrollY, w: innerWidth, h: innerHeight,
+      x: scrollX, y: scrollY, w: innerWidth, h: innerHeight, ki: kind.join(' '),
       title: document.title, icon, forms,
       ws: sockets.filter((r) => { const s = r.deref(); return s && s.readyState <= 1; }).length,
       bu: beforeunload || typeof window.onbeforeunload === 'function',

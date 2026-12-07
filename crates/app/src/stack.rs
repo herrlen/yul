@@ -1,6 +1,11 @@
 //! Der Stapel (Strg+K): Rasteransicht aller geparkten Seiten. Tippen sucht – in Titel,
 //! Adresse und Seitentext, mit Zeitangaben („von Dienstag“) und, wenn die KI an ist,
-//! zusätzlich über Embeddings (siehe [`yul_core::search`]).
+//! zusätzlich über Embeddings (siehe [`yul_core::search`]). Filter nach Art der Seite
+//! (Suche, Shopping, Social Media …, siehe [`yul_core::category`]), sortierbar nach
+//! „zuletzt“, Besuchen und Verweildauer.
+//!
+//! Nach „+“ erscheint der Stapel als Inhalt der leeren Seite ([`Stack::new_page`]): Dann
+//! bleibt die Tastatur in der Adressleiste, bis man ins Suchfeld des Stapels klickt.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -9,6 +14,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use egui::{Color32, ColorImage, Key, Modifiers, RichText, TextureHandle, TextureOptions};
+use yul_core::category::{Category, fmt_duration};
 use yul_core::search::{self, TimeRange};
 use yul_core::snapshot::{LiveReason, SnapshotFiles, THUMB_WIDTH};
 use yul_core::{Snapshot, Store};
@@ -27,7 +33,7 @@ const EMBED_DELAY: Duration = Duration::from_millis(350);
 
 const CARD_W: f32 = 250.0;
 const IMG_H: f32 = 150.0;
-const TEXT_H: f32 = 46.0;
+const TEXT_H: f32 = 62.0;
 const GAP: f32 = 14.0;
 const MAX_ITEMS: usize = 300;
 
@@ -91,9 +97,36 @@ pub enum StackAction {
     Open(i64),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sort {
+    /// Zuletzt angesehen (bei einer Suche: beste Treffer zuerst).
+    Recent,
+    Visits,
+    Time,
+}
+
+impl Sort {
+    const ALL: [Sort; 3] = [Sort::Recent, Sort::Visits, Sort::Time];
+
+    fn label(self) -> &'static str {
+        match self {
+            Sort::Recent => "Zuletzt",
+            Sort::Visits => "Häufigste",
+            Sort::Time => "Längste",
+        }
+    }
+}
+
 pub struct Stack {
     query: String,
+    /// Alle Treffer (ohne Filter) …
+    all: Vec<Snapshot>,
+    /// … und davon angezeigt: gefiltert und sortiert.
     items: Vec<Snapshot>,
+    filter: Option<Category>,
+    sort: Sort,
+    /// Als Inhalt einer neuen, leeren Seite (nach „+“).
+    new_page: bool,
     selected: usize,
     exclude: Option<i64>,
     /// Vorschaubilder; `None` = wird geladen oder fehlt. Werden beim Schließen freigegeben.
@@ -118,7 +151,11 @@ impl Stack {
     pub fn new(store: &Store, exclude: Option<i64>, semantic: Option<Semantic>, offset_min: i32) -> Self {
         let mut s = Self {
             query: String::new(),
+            all: Vec::new(),
             items: Vec::new(),
+            filter: None,
+            sort: Sort::Recent,
+            new_page: false,
             selected: 0,
             exclude,
             thumbs: HashMap::new(),
@@ -136,8 +173,40 @@ impl Stack {
         s
     }
 
+    /// Stapel als Inhalt der neuen, leeren Seite: Tastatur bleibt in der Adressleiste.
+    pub fn new_page(store: &Store, semantic: Option<Semantic>, offset_min: i32) -> Self {
+        let mut s = Self::new(store, None, semantic, offset_min);
+        s.new_page = true;
+        s
+    }
+
+    pub fn is_new_page(&self) -> bool {
+        self.new_page
+    }
+
     pub fn len(&self) -> usize {
         self.items.len()
+    }
+
+    /// Filter und Sortierung auf `all` anwenden.
+    fn apply_view(&mut self) {
+        self.items = self.all.iter().filter(|s| self.filter.is_none_or(|c| s.category == c)).cloned().collect();
+        match self.sort {
+            // Ohne Suche kommt `all` schon nach „zuletzt“, mit Suche nach Relevanz.
+            Sort::Recent => {}
+            Sort::Visits => self.items.sort_by(|a, b| b.visits.cmp(&a.visits).then(b.active_ms.cmp(&a.active_ms))),
+            Sort::Time => self.items.sort_by(|a, b| b.active_ms.cmp(&a.active_ms).then(b.visits.cmp(&a.visits))),
+        }
+        self.selected = 0;
+    }
+
+    /// Anzahl je Art (ohne Filter), in fester Reihenfolge, nur vorhandene.
+    fn counts(&self) -> Vec<(Category, usize)> {
+        Category::ALL
+            .into_iter()
+            .map(|c| (c, self.all.iter().filter(|s| s.category == c).count()))
+            .filter(|(_, n)| *n > 0)
+            .collect()
     }
 
     fn refresh(&mut self, store: &Store) {
@@ -173,7 +242,8 @@ impl Stack {
             }
         }
         self.items.retain(|s| Some(s.id) != self.exclude);
-        self.selected = 0;
+        self.all = std::mem::take(&mut self.items);
+        self.apply_view();
     }
 
     /// KI-Teil: nach der Tipp-Pause die Anfrage einbetten, Ergebnis einmischen.
@@ -232,8 +302,8 @@ impl Stack {
         items.retain(|s| Some(s.id) != self.exclude);
         items.truncate(MAX_ITEMS);
         if !items.is_empty() {
-            self.items = items;
-            self.selected = 0;
+            self.all = items;
+            self.apply_view();
             self.ai_used = true;
             self.load_thumbs(ctx, files);
         }
@@ -294,10 +364,25 @@ impl Stack {
         self.receive_thumbs(&ctx);
         self.semantic_step(&ctx, store, files);
 
+        if self.new_page {
+            ui.heading("Neue Seite");
+            ui.add_space(4.0);
+            let hint = if self.all.is_empty() {
+                "Adresse oder Suchbegriff oben eingeben."
+            } else {
+                "Die vorige Seite liegt jetzt im Stapel. Adresse oben eingeben – oder hier weitermachen."
+            };
+            ui.label(RichText::new(hint).weak());
+            ui.add_space(16.0);
+            if self.all.is_empty() {
+                return StackAction::None;
+            }
+        }
         ui.horizontal(|ui| {
             ui.heading("Stapel");
             let what = if self.query.trim().is_empty() { "geparkte Seiten" } else { "Treffer" };
-            ui.label(RichText::new(format!("{} {what} · Strg+K · Esc", self.items.len())).weak());
+            let keys = if self.new_page { "Strg+K" } else { "Strg+K · Esc" };
+            ui.label(RichText::new(format!("{} {what} · {keys}", self.items.len())).weak());
             if self.embed_due.is_some() || self.query_rx.is_some() {
                 ui.spinner();
             } else if self.ai_used {
@@ -313,17 +398,24 @@ impl Stack {
         let resp = ui.add(edit);
         // Bildschirmleser: Name des Felds (der Platzhaltertext zählt nicht).
         ui.ctx().accesskit_node_builder(resp.id, |node| node.set_label("Stapel durchsuchen"));
-        if !resp.has_focus() {
+        // Als neue Seite gehört die Tastatur der Adressleiste – das Suchfeld nur nach Klick.
+        if !resp.has_focus() && !self.new_page {
             resp.request_focus();
         }
+        // Enter nimmt dem Feld den Fokus – das zählt noch als Eingabe ins Suchfeld.
+        let keyboard = !self.new_page || resp.has_focus() || resp.lost_focus();
         if resp.changed() {
             self.refresh(store);
             self.load_thumbs(&ctx, files);
         }
+        ui.add_space(10.0);
+        self.filter_bar(ui);
         ui.add_space(12.0);
 
         if self.items.is_empty() {
-            ui.label(if self.query.is_empty() {
+            ui.label(if !self.all.is_empty() {
+                "Nichts in dieser Art."
+            } else if self.query.is_empty() {
                 "Noch nichts geparkt. Wer eine Seite verlässt, findet sie hier wieder."
             } else {
                 "Keine Treffer."
@@ -333,15 +425,19 @@ impl Stack {
 
         let cols = (((ui.available_width() + GAP) / (CARD_W + GAP)).floor() as usize).max(1);
         let n = self.items.len();
-        let (l, r, u, d, enter) = ui.input_mut(|i| {
-            (
-                i.consume_key(Modifiers::NONE, Key::ArrowLeft),
-                i.consume_key(Modifiers::NONE, Key::ArrowRight),
-                i.consume_key(Modifiers::NONE, Key::ArrowUp),
-                i.consume_key(Modifiers::NONE, Key::ArrowDown),
-                i.key_pressed(Key::Enter),
-            )
-        });
+        let (l, r, u, d, enter) = if !keyboard {
+            (false, false, false, false, false)
+        } else {
+            ui.input_mut(|i| {
+                (
+                    i.consume_key(Modifiers::NONE, Key::ArrowLeft),
+                    i.consume_key(Modifiers::NONE, Key::ArrowRight),
+                    i.consume_key(Modifiers::NONE, Key::ArrowUp),
+                    i.consume_key(Modifiers::NONE, Key::ArrowDown),
+                    i.key_pressed(Key::Enter),
+                )
+            })
+        };
         let sel = self.selected;
         self.selected = match (l, r, u, d) {
             (true, ..) => sel.saturating_sub(1),
@@ -376,6 +472,55 @@ impl Stack {
             }
         });
         action
+    }
+
+    /// Filterknöpfe je Art (mit Anzahl) und Sortierung.
+    fn filter_bar(&mut self, ui: &mut egui::Ui) {
+        let counts = self.counts();
+        let mut changed = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            if ui.selectable_label(self.filter.is_none(), format!("Alle {}", self.all.len())).clicked() {
+                self.filter = None;
+                changed = true;
+            }
+            for (c, n) in counts {
+                let on = self.filter == Some(c);
+                let text = RichText::new(format!("{} {n}", c.label()));
+                let text = if on { text.strong() } else { text.color(category_color(c)) };
+                let resp = ui.add(egui::Button::selectable(on, text));
+                if resp.clicked() {
+                    self.filter = if on { None } else { Some(c) };
+                    changed = true;
+                }
+            }
+            ui.add_space(16.0);
+            ui.label(RichText::new("Sortieren:").weak());
+            for s in Sort::ALL {
+                if ui.selectable_label(self.sort == s, s.label()).clicked() && self.sort != s {
+                    self.sort = s;
+                    changed = true;
+                }
+            }
+        });
+        if changed {
+            self.apply_view();
+        }
+    }
+}
+
+/// Farbe des Schilds je Art (gut lesbar auf dunklem Grund).
+fn category_color(c: Category) -> Color32 {
+    match c {
+        Category::Search => Color32::from_rgb(0x8a, 0xb4, 0xf8),
+        Category::Shopping => Color32::from_rgb(0xf6, 0xae, 0x2d),
+        Category::Social => Color32::from_rgb(0xf2, 0x8b, 0xb8),
+        Category::Video => Color32::from_rgb(0xf2, 0x6d, 0x6d),
+        Category::News => Color32::from_rgb(0xe8, 0xe8, 0xe8),
+        Category::Blog => Color32::from_rgb(0xb3, 0x9d, 0xdb),
+        Category::Knowledge => Color32::from_rgb(0x81, 0xc9, 0x95),
+        Category::Tools => Color32::from_rgb(0x6f, 0xd3, 0xd8),
+        Category::Other => Color32::from_rgb(0xa0, 0xa0, 0xa0),
     }
 }
 
@@ -413,8 +558,20 @@ fn card(
         }
     }
 
+    // Art der Seite als Schild oben links.
+    if snap.category != Category::Other {
+        let font = egui::FontId::proportional(11.0);
+        let galley = painter.layout_no_wrap(snap.category.label().to_owned(), font, Color32::BLACK);
+        let badge = egui::Rect::from_min_size(img_rect.min + egui::vec2(6.0, 6.0), galley.size() + egui::vec2(10.0, 4.0));
+        painter.rect_filled(badge, 4.0, category_color(snap.category));
+        painter.galley(badge.min + egui::vec2(5.0, 2.0), galley, Color32::BLACK);
+    }
+
     let text_rect = egui::Rect::from_min_size(rect.min + egui::vec2(8.0, IMG_H + 4.0), egui::vec2(CARD_W - 16.0, TEXT_H - 6.0));
-    ui.scope_builder(egui::UiBuilder::new().max_rect(text_rect), |ui| {
+    // Untereinander – die Kartenreihe selbst ist waagerecht. Eigener Kind-Bereich: belegt keinen
+    // Platz in der Reihe (die Karte hat ihn schon).
+    {
+        let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(text_rect).layout(egui::Layout::top_down(egui::Align::Min)));
         ui.spacing_mut().item_spacing.y = 2.0;
         let title = if snap.title.is_empty() { snap.host() } else { &snap.title };
         ui.add(egui::Label::new(RichText::new(title).strong()).truncate().selectable(false));
@@ -425,7 +582,10 @@ fn card(
             let meta = format!("{} · {}", snap.host(), crate::app::fmt_age((snap.parked_ms / 1000) as u64));
             ui.add(egui::Label::new(RichText::new(meta).small().weak()).truncate().selectable(false));
         });
-    });
+        let visits = if snap.visits == 1 { "1 Besuch".to_owned() } else { format!("{} Besuche", snap.visits) };
+        let usage = format!("{visits} · {}", fmt_duration(snap.active_ms));
+        ui.add(egui::Label::new(RichText::new(usage).small().weak()).truncate().selectable(false));
+    }
 
     if selected {
         painter.rect_stroke(rect, 6.0, egui::Stroke::new(2.0, theme::ACCENT), egui::StrokeKind::Inside);

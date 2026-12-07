@@ -24,6 +24,7 @@ use crate::engine::{Capture, EngineEvent, Parent, Pool, Shared, ViewId, WebEngin
 
 // Vorlade-Pool (Phase 5).
 mod ai;
+mod dwell;
 mod index;
 mod localai;
 mod power;
@@ -267,6 +268,8 @@ pub struct Yul {
     adopt: Option<Adopt>,
     /// Akku, Energiesparmodus, getaktete Verbindung → Pool = 0.
     power: PowerWatch,
+    /// Verweildauer der sichtbaren Seite (für den Stapel).
+    dwell: yul_core::dwell::Dwell,
 
     /// Auto-Update; nach Klick auf „Update“ startet Yul beim Beenden neu.
     updater: Updater,
@@ -403,6 +406,7 @@ impl Yul {
             close_later: Vec::new(),
             adopt: None,
             power: PowerWatch::start(cc.egui_ctx.clone()),
+            dwell: yul_core::dwell::Dwell::new(),
             updater: Updater::start(cc.egui_ctx.clone()),
             restart_on_exit: false,
             ai_key_input: String::new(),
@@ -952,6 +956,7 @@ impl Yul {
             snap.scroll_x = s.x;
             snap.scroll_y = s.y;
             snap.forms = s.forms_json();
+            snap.category = yul_core::category::classify(&cap.url, &s.kind);
         }
         if let Err(e) = self.store.save_snapshot(&snap) {
             log::warn!("Snapshot speichern: {e:#}");
@@ -1176,6 +1181,9 @@ impl Yul {
 
     /// Neue Seite als neuer Stapel-Eintrag öffnen (Omnibox, Popup).
     fn open_entry(&mut self, url: &str) {
+        if matches!(&self.overlay, Overlay::Stack(s) if s.is_new_page()) {
+            self.overlay = Overlay::None;
+        }
         self.navigations += 1;
         self.nav_started = Some(Instant::now());
         self.reveal = None;
@@ -1237,6 +1245,7 @@ impl Yul {
     fn open_blank(&mut self) {
         let already_blank = self.current.is_none() && self.active_page().is_none_or(|p| !is_web(&p.url));
         if !self.engine_ready() || already_blank {
+            self.show_new_page();
             self.begin_editing();
             return;
         }
@@ -1267,8 +1276,16 @@ impl Yul {
         self.current_url.clear();
         self.title.clear();
         self.loading = false;
+        self.show_new_page();
         self.begin_editing();
         self.omnibox.clear();
+    }
+
+    /// Inhalt der leeren Seite: Hinweis, wo die vorige Seite ist, und der Stapel darunter.
+    /// Die Tastatur bleibt in der Adressleiste.
+    fn show_new_page(&mut self) {
+        let semantic = self.semantic();
+        self.overlay = Overlay::Stack(Box::new(Stack::new_page(&self.store, semantic, index::local_offset_min())));
     }
 
     /// „Zurück“ am Anfang des Verlaufs einer Ansicht: War sie eine Vorladung, die Seite
@@ -1288,6 +1305,9 @@ impl Yul {
     /// Eintrag aus dem Stapel zurückholen.
     fn restore_entry(&mut self, id: i64) {
         let t = Instant::now();
+        if let Err(e) = self.store.add_snapshot_visit(id) {
+            log::warn!("Besuch zählen: {e:#}");
+        }
         self.reveal = None;
         self.pending_restore = None;
         self.restores += 1;
@@ -2694,6 +2714,7 @@ impl Yul {
 
 impl eframe::App for Yul {
     fn on_exit(&mut self) {
+        self.dwell.flush(&self.store);
         if self.private {
             self.end_private_session();
         }
@@ -2756,6 +2777,17 @@ impl eframe::App for Yul {
             }
         }
         self.window_focused = focused;
+
+        // Verweildauer: Seite sichtbar (kein Overlay, kein Überblenden) und jemand sitzt davor.
+        let watching = self
+            .current
+            .filter(|_| matches!(self.overlay, Overlay::None) && self.reveal.is_none())
+            .filter(|_| self.active_page().is_some_and(|p| is_web(&p.url)))
+            .filter(|_| dwell::user_present(focused));
+        self.dwell.tick(&self.store, watching);
+        if watching.is_some() {
+            ctx.request_repaint_after(yul_core::dwell::TICK);
+        }
 
         let bar = egui::Panel::top("bar")
             .exact_size(BAR_HEIGHT)

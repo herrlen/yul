@@ -6,7 +6,9 @@
 /// Seiten-Compiler (eigenes Crate, auch vom Servo-Prozess genutzt).
 pub use yul_compiler as compiler;
 pub mod ai;
+pub mod category;
 pub mod cookies;
+pub mod dwell;
 pub mod localai;
 pub mod omnibox;
 pub mod predict;

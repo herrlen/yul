@@ -5,7 +5,7 @@ members = ["crates/core", "crates/compiler", "crates/update", "crates/app"]
 exclude = ["servo-host"]
 
 [workspace.package]
-version = "0.1.24"
+version = "0.1.25"
 edition = "2024"
 license = "UNLICENSED"
 

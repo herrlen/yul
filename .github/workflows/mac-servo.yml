@@ -28,7 +28,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  SERVO_REV: 119506632de98de91cf9960cb9c8dc14f94785df
+  SERVO_REV: e61a1d11e5312d42c55cbda8ec1ae216a1786358
   MACOSX_DEPLOYMENT_TARGET: "11.0"
 
 jobs:

@@ -1292,6 +1292,19 @@ fn main() {
         // SAFETY: Noch läuft kein weiterer Thread, der Umgebungsvariablen liest.
         unsafe { std::env::set_var("SERVO_SHADER_CACHE", dir) };
     }
+    // GStreamer puffert Videos/Audio in Zwischendateien im GLib-Cache-Ordner – unter Windows
+    // sonst INetCache, wo Servo in der Sandbox nicht schreiben darf (Wiedergabe scheitert mit
+    // „Could not create temp file“). Daher `profil\tmp`, wie TEMP.
+    #[cfg(windows)]
+    if let Some(p) = &profile
+        && std::env::var_os("XDG_CACHE_HOME").is_none()
+    {
+        let tmp = p.join("tmp");
+        if std::fs::create_dir_all(&tmp).is_ok() {
+            // SAFETY: Noch läuft kein weiterer Thread, der Umgebungsvariablen liest.
+            unsafe { std::env::set_var("XDG_CACHE_HOME", tmp) };
+        }
+    }
     // macOS: noch ohne Sandbox (Seatbelt-Profil steht aus).
     #[cfg(not(windows))]
     let contained = {

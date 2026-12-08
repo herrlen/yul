@@ -29,6 +29,7 @@ mod index;
 mod localai;
 mod power;
 mod prerender;
+mod split;
 use ai::{AiKind, AiPanel};
 use power::PowerWatch;
 use prerender::{Adopt, PoolStats, Prerender, Signals};
@@ -47,12 +48,30 @@ const MENU_WIDTH: f32 = 300.0;
 const MENU_ITEM_HEIGHT: f32 = 30.0;
 const MENU_ITEMS: usize = 4;
 const MENU_PADDING: f32 = 4.0;
+/// Zeile mit der Versionsnummer unter den Menüeinträgen.
+const MENU_VERSION_HEIGHT: f32 = 20.0;
+/// Hinweise zu Leistenelementen erscheinen nach so langem Verharren.
+const HINT_DELAY: Duration = Duration::from_millis(350);
+const HINT_FONT: f32 = 13.0;
+const HINT_PADDING: f32 = 8.0;
 
 /// Eintrag im Menü „☰“.
 enum MenuPick {
     NewPage,
     Action(Action),
-    TogglePrivate,
+    /// Fenster im anderen Modus (privat ↔ normal) öffnen.
+    OtherWindow,
+}
+
+/// Hinweis zu einem Element der Leiste. egui-Tooltips lägen unter der Seite (die WebView ist
+/// ein natives Fenster über egui) – deshalb ein Streifen unter der Leiste, für den die Seite
+/// nach unten rückt (wie beim Menü).
+struct BarHint {
+    id: egui::Id,
+    /// Linke Kante des Elements.
+    x: f32,
+    text: String,
+    since: Instant,
 }
 
 /// Setting-Schlüssel: Eintrag, der zuletzt angezeigt wurde (für den Start).
@@ -186,7 +205,19 @@ pub struct Yul {
     menu_open: bool,
     /// Rechte Kante des Menüknopfs (dort richtet sich das Menü aus).
     menu_anchor: f32,
+    /// Hinweis zum Leistenelement unter der Maus (siehe [`BarHint`]) …
+    bar_hint: Option<BarHint>,
+    /// … und der Kandidat aus dem laufenden Frame.
+    hint_candidate: Option<(egui::Id, f32, String)>,
     egui_ctx: egui::Context,
+
+    /// Geteilte Ansicht: Ansichten in Feld-Reihenfolge (leer = eine Seite, sonst 2–4,
+    /// darunter immer `active`). Siehe `split.rs`.
+    split: Vec<ViewId>,
+    /// Inhaltsbereich je Feld (ohne Kopfzeile), im letzten Frame berechnet.
+    pane_rects: Vec<(ViewId, egui::Rect)>,
+    /// Zuletzt gesetzte Lage und Sichtbarkeit der nicht aktiven Felder.
+    side_state: HashMap<ViewId, ([f32; 4], bool)>,
 
     // Reihenfolge wichtig: WebViews vor ihrem WebContext freigeben.
     pages: Vec<Page>,
@@ -311,7 +342,12 @@ impl Yul {
         };
         let profile = open_db();
         let mut settings = Settings::load(&profile).unwrap_or_default();
-        let private = settings.private_mode;
+        // `--private`/`--normal` (Schild „privat“ öffnet so ein Fenster im anderen Modus),
+        // sonst die Einstellung.
+        let private = window_mode_arg().unwrap_or(settings.private_mode);
+        if private {
+            cc.egui_ctx.send_viewport_cmd(egui::ViewportCommand::Title("Yul – privat".into()));
+        }
         // Reste abgestürzter Inkognito-Sitzungen weg, egal in welchem Modus Yul jetzt startet.
         crate::private::remove_stale(&data_dir);
         #[cfg(target_os = "macos")]
@@ -423,7 +459,12 @@ impl Yul {
             web_dir,
             menu_open: false,
             menu_anchor: 0.0,
+            bar_hint: None,
+            hint_candidate: None,
             egui_ctx: cc.egui_ctx.clone(),
+            split: Vec::new(),
+            pane_rects: Vec::new(),
+            side_state: HashMap::new(),
             pages: Vec::new(),
             web_context: None,
             web_context_a: None,
@@ -612,6 +653,17 @@ impl Yul {
         if host_dead {
             self.servo = None;
         }
+        // Andere Felder der geteilten Ansicht mit Servo sind jetzt leer: schließen.
+        let dead: Vec<ViewId> = self
+            .split
+            .iter()
+            .copied()
+            .filter(|v| *v != self.active && (host_dead || *v == view))
+            .filter(|v| self.page(*v).is_some_and(|p| p.engine.is_servo()))
+            .collect();
+        for v in dead {
+            self.close_pane(v);
+        }
         let Some(p) = self.active_page() else { return };
         let hit = p.engine.is_servo() && (host_dead || p.engine.id == view);
         if !hit {
@@ -628,7 +680,8 @@ impl Yul {
     }
 
     fn close_page(&mut self, view: ViewId) {
-        if view == self.active {
+        // Felder der geteilten Ansicht schließt nur `close_pane`.
+        if view == self.active || self.split.contains(&view) {
             return;
         }
         self.pages.retain(|p| p.engine.id != view);
@@ -642,7 +695,22 @@ impl Yul {
         if view == self.active {
             return;
         }
-        if let Some(old) = self.active_page() {
+        // Geteilte Ansicht: Eine neue Ansicht (Navigation, Engine-Wechsel, Vorladung) übernimmt
+        // das Feld der bisherigen. Ist sie schon ein Feld, wechselt nur das aktive Feld – die
+        // bisherige bleibt dann sichtbar.
+        let old_stays = match self.split.iter().position(|v| *v == self.active) {
+            Some(k) if !self.split.contains(&view) => {
+                self.split[k] = view;
+                false
+            }
+            Some(_) => true,
+            None => false,
+        };
+        self.side_state.remove(&self.active);
+        self.side_state.remove(&view);
+        if let Some(old) = self.active_page()
+            && !old_stays
+        {
             // Fokus vorher abgeben: Windows gibt ihn sonst beim nächsten Aktivieren des Fensters
             // an die unsichtbare WebView zurück, und Tastatureingaben verschwinden dort.
             old.engine.focus_shell(self.parent);
@@ -781,7 +849,17 @@ impl Yul {
                     }
                 }
                 EngineEvent::OpenUrl(url) if active => self.leave_then(Then::Open(url)),
+                // Popup aus einem anderen Feld der geteilten Ansicht: dort öffnen.
+                EngineEvent::OpenUrl(url) if self.split.contains(&view) => {
+                    self.focus_pane(view);
+                    self.leave_then(Then::Open(url));
+                }
                 EngineEvent::OpenUrl(url) => log::debug!("Popup einer Hintergrundseite ignoriert: {url}"),
+                EngineEvent::Pointer => {
+                    if !active && self.split.contains(&view) {
+                        self.focus_pane(view);
+                    }
+                }
                 // Kürzel zählen auch aus einer unsichtbaren WebView – sie kommen vom Nutzer.
                 EngineEvent::Shortcut(a) => self.run_action(a),
                 EngineEvent::Captured(cap) => self.on_captured(view, *cap),
@@ -1326,6 +1404,16 @@ impl Yul {
 
     /// Eintrag aus dem Stapel zurückholen.
     fn restore_entry(&mut self, id: i64) {
+        // Schon sichtbar (die Seite selbst oder ein Feld der geteilten Ansicht)? Dorthin.
+        if let Some(v) = self.pane_of(id) {
+            self.focus_pane(v);
+            self.with_engine(WebEngine::focus);
+            return;
+        }
+        if Some(id) == self.current {
+            self.with_engine(WebEngine::focus);
+            return;
+        }
         let t = Instant::now();
         if let Err(e) = self.store.add_snapshot_visit(id) {
             log::warn!("Besuch zählen: {e:#}");
@@ -1667,13 +1755,25 @@ impl Yul {
 
     // ---------- UI ----------
 
+    /// Merkt den Hinweis zu einem Leistenelement, wenn die Maus darauf steht (siehe [`BarHint`]).
+    fn hint(&mut self, resp: &egui::Response, text: impl FnOnce() -> String) {
+        if resp.hovered() {
+            self.hint_candidate = Some((resp.id, resp.rect.left(), text()));
+        }
+    }
+
     fn bar_ui(&mut self, ui: &mut egui::Ui) {
+        self.hint_candidate = None;
         ui.horizontal_centered(|ui| {
             ui.add_space(6.0);
-            if icon_button(ui, Icon::Back, false).on_hover_text("Zurück (Alt+←)").clicked() {
+            let back = icon_button(ui, Icon::Back, false);
+            self.hint(&back, || "Zurück (Alt+←)".into());
+            if back.clicked() {
                 self.run_action(Action::Back);
             }
-            if icon_button(ui, Icon::Forward, false).on_hover_text("Vor (Alt+→)").clicked() {
+            let forward = icon_button(ui, Icon::Forward, false);
+            self.hint(&forward, || "Vor (Alt+→)".into());
+            if forward.clicked() {
                 self.run_action(Action::Forward);
             }
             ui.add_space(2.0);
@@ -1714,20 +1814,17 @@ impl Yul {
                 self.select_all_pending = false;
             }
             let update_ready = self.updater.ready();
-            // Platz rechts: „ Stapel “, „ Filter 999 “, „ KI lokal “ (+ „ Update “) in
+            // Platz rechts: „ Dashboard “, „ Blocker 999 “, „ privat “ (+ „ Update “) in
             // Monospace-Zeichen gemessen – zu knapp geschätzt, wird das letzte Schild abgeschnitten.
             let mono = egui::TextStyle::Monospace.resolve(ui.style());
             let char_w = ui.fonts_mut(|f| f.glyph_width(&mono, 'M'));
             let spacing = ui.spacing().item_spacing.x;
-            let mut right_width = (8.0 + 12.0 + 10.0) * char_w + 4.0 * spacing + 8.0;
+            let mut right_width = (11.0 + 13.0 + 8.0) * char_w + 4.0 * spacing + 8.0;
             if update_ready.is_some() {
                 right_width += 8.0 * char_w + spacing;
             }
-            // „+“ und „☰“, dazu das Inkognito-Schild.
+            // „+“ und „☰“.
             right_width += 2.0 * (ICON_SIZE + spacing);
-            if self.private {
-                right_width += 8.0 * char_w + spacing;
-            }
             let edit = egui::TextEdit::singleline(&mut self.omnibox)
                 .id(self.omnibox_id)
                 .hint_text("Suchen oder Adresse eingeben")
@@ -1766,58 +1863,59 @@ impl Yul {
                 }
             }
 
-            if icon_button(ui, Icon::Plus, false)
-                .on_hover_text("Neue Seite (Strg+T) – die jetzige wandert in den Stapel")
-                .clicked()
-            {
+            let plus = icon_button(ui, Icon::Plus, false);
+            self.hint(&plus, || "Neue Seite (Strg+T) – die jetzige bleibt im Dashboard".into());
+            if plus.clicked() {
                 self.run_action(Action::NewPage);
             }
             if let Some(v) = &update_ready {
                 let label = theme::badge(" Update ", theme::GOOD);
-                if as_button(ui.add(egui::Label::new(label).sense(egui::Sense::click())), "Update: neu starten")
-                    .on_hover_text(format!("Yul {v} ist geladen – klicken zum Neustarten (sonst beim nächsten Start)"))
-                    .clicked()
-                {
+                let r = as_button(ui.add(egui::Label::new(label).sense(egui::Sense::click())), "Update: neu starten");
+                self.hint(&r, || format!("Yul {v} ist geladen – klicken zum Neustarten (sonst beim nächsten Start)"));
+                if r.clicked() {
                     self.restart_on_exit = true;
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             }
             let stack_open = matches!(self.overlay, Overlay::Stack(_));
-            let stack = if stack_open { theme::badge(" Stapel ", theme::ACCENT) } else { RichText::new(" Stapel ").monospace().color(theme::TEXT) };
-            if as_button(ui.add(egui::Label::new(stack).sense(egui::Sense::click())), "Stapel")
-                .on_hover_text("Geparkte Seiten (Strg+K)")
-                .clicked()
-            {
+            let stack = if stack_open {
+                theme::badge(" Dashboard ", theme::ACCENT)
+            } else {
+                RichText::new(" Dashboard ").monospace().color(theme::TEXT)
+            };
+            let r = as_button(ui.add(egui::Label::new(stack).sense(egui::Sense::click())), "Dashboard");
+            self.hint(&r, || {
+                "Alle Seiten dieser Sitzung (Strg+K). „daneben“ auf einer Karte öffnet bis zu 4 Seiten nebeneinander."
+                    .into()
+            });
+            if r.clicked() {
                 self.run_action(Action::Stack);
             }
             if self.compiler_badge(ui) {
                 self.toggle_full_load();
             }
-            if ai_switch(ui, &self.settings) {
-                use yul_core::AiMode;
-                self.settings.ai_mode = match self.settings.ai_mode {
-                    AiMode::Off => AiMode::Local,
-                    AiMode::Local => AiMode::Web,
-                    AiMode::Web => AiMode::Off,
-                };
-                if let Err(e) = self.settings.save(&self.profile) {
-                    log::error!("Einstellungen speichern: {e:#}");
-                }
-                self.after_ai_mode_change();
-                if self.settings.ai_mode == AiMode::Off
-                    && matches!(self.overlay, Overlay::Ai(_) | Overlay::AiConsent(_))
-                {
-                    self.overlay = Overlay::None;
-                }
+            // Privat: Klick öffnet ein Fenster im anderen Modus (eigener Prozess, eigene Daten).
+            let (label, tip) = if self.private {
+                (
+                    theme::badge(" privat ", theme::ACCENT),
+                    "Privates Fenster: Verlauf, Dashboard, Cookies und Logins werden beim Schließen gelöscht.\n\
+                     Klick: normales Fenster öffnen",
+                )
+            } else {
+                (
+                    theme::badge_off(" privat "),
+                    "Normales Fenster: Verlauf, Dashboard und Logins bleiben gespeichert.\n\
+                     Klick: privates Fenster öffnen",
+                )
+            };
+            let name = if self.private { "Normales Fenster öffnen" } else { "Privates Fenster öffnen" };
+            let r = as_button(ui.add(egui::Label::new(label).sense(egui::Sense::click())), name);
+            self.hint(&r, || tip.into());
+            if r.clicked() {
+                self.open_other_window();
             }
-            if self.private {
-                let label = theme::badge(" privat ", theme::ACCENT);
-                ui.add(egui::Label::new(label).sense(egui::Sense::hover())).on_hover_text(
-                    "Inkognito: Verlauf, Stapel, Cookies und Logins werden beim Beenden gelöscht.\n\
-                     Abschalten im Menü ☰ oder in den Einstellungen.",
-                );
-            }
-            let menu = icon_button(ui, Icon::Menu, self.menu_open).on_hover_text("Menü");
+            let menu = icon_button(ui, Icon::Menu, self.menu_open);
+            self.hint(&menu, || "Menü".into());
             if menu.clicked() {
                 self.menu_open = !self.menu_open;
                 if self.menu_open {
@@ -1827,6 +1925,31 @@ impl Yul {
             }
             self.menu_anchor = menu.rect.right();
         });
+    }
+
+    /// Übernimmt den Hinweis-Kandidaten dieses Frames. Liefert Lage und Text, sobald die Maus
+    /// lange genug auf dem Element steht (sonst kurz danach ein neuer Frame).
+    fn update_bar_hint(&mut self, ctx: &egui::Context) -> Option<(f32, std::sync::Arc<egui::Galley>)> {
+        match self.hint_candidate.take() {
+            None => self.bar_hint = None,
+            Some((id, x, text)) => match &mut self.bar_hint {
+                Some(h) if h.id == id => {
+                    h.x = x;
+                    h.text = text;
+                }
+                _ => self.bar_hint = Some(BarHint { id, x, text, since: Instant::now() }),
+            },
+        }
+        let h = self.bar_hint.as_ref()?;
+        let waited = h.since.elapsed();
+        if waited < HINT_DELAY {
+            ctx.request_repaint_after(HINT_DELAY - waited);
+            return None;
+        }
+        let galley = ctx.fonts_mut(|f| {
+            f.layout(h.text.clone(), egui::FontId::proportional(HINT_FONT), theme::TEXT, 460.0)
+        });
+        Some((h.x, galley))
     }
 
     /// Aufgeklapptes Menü „☰“ unter der Leiste, rechtsbündig. Die Seite rückt dafür nach unten
@@ -1854,20 +1977,22 @@ impl Yul {
                 if item(ui, "Neue Seite", "Strg+T") {
                     pick = Some(MenuPick::NewPage);
                 }
-                if item(ui, "Stapel", "Strg+K") {
+                if item(ui, "Dashboard", "Strg+K") {
                     pick = Some(MenuPick::Action(Action::Stack));
                 }
                 if item(ui, "Einstellungen", "Strg+,") {
                     pick = Some(MenuPick::Action(Action::Settings));
                 }
-                let private = if self.private {
-                    "Inkognito ausschalten (Neustart)"
-                } else {
-                    "Inkognito einschalten (Neustart)"
-                };
-                if item(ui, private, "") {
-                    pick = Some(MenuPick::TogglePrivate);
+                let other = if self.private { "Neues normales Fenster" } else { "Neues privates Fenster" };
+                if item(ui, other, "") {
+                    pick = Some(MenuPick::OtherWindow);
                 }
+                ui.add_sized(
+                    [width, MENU_VERSION_HEIGHT],
+                    egui::Label::new(
+                        RichText::new(format!("Yul {}", env!("CARGO_PKG_VERSION"))).size(11.0).color(theme::TEXT_WEAK),
+                    ),
+                );
             }));
         });
         if ui.input(|i| i.key_pressed(Key::Escape)) {
@@ -1883,23 +2008,27 @@ impl Yul {
                     self.run_action(a);
                 }
             }
-            MenuPick::TogglePrivate => self.set_private_and_restart(!self.private, ui.ctx()),
+            MenuPick::OtherWindow => self.open_other_window(),
         }
     }
 
-    /// Inkognito umschalten. Gilt ab dem Start, deshalb startet Yul gleich neu.
-    fn set_private_and_restart(&mut self, on: bool, ctx: &egui::Context) {
-        self.settings.private_mode = on;
-        if let Err(e) = self.settings.save(&self.profile) {
-            log::error!("Einstellungen speichern: {e:#}");
-            return;
+    /// Neues Yul-Fenster im anderen Modus (privat ↔ normal). Ein eigener Prozess: Private
+    /// Fenster haben ihre eigene Datenbank im Arbeitsspeicher und einen eigenen Ordner für
+    /// Website-Daten, der beim Schließen gelöscht wird (siehe [`crate::private`]).
+    fn open_other_window(&mut self) {
+        let arg = if self.private { "--normal" } else { "--private" };
+        let spawned = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).arg(arg).spawn());
+        match spawned {
+            Ok(c) => log::info!("Fenster {arg} geöffnet (Prozess {})", c.id()),
+            Err(e) => {
+                log::error!("Fenster {arg} öffnen: {e}");
+                self.toggle_notice("Das neue Fenster ließ sich nicht öffnen (Details im Log).");
+            }
         }
-        self.restart_on_exit = true;
-        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 
     /// Schild „A“/„B“ der sichtbaren Seite. Klick = Engine wechseln (wie Strg+E).
-    fn engine_badge(&self, ui: &mut egui::Ui) -> bool {
+    fn engine_badge(&mut self, ui: &mut egui::Ui) -> bool {
         let (letter, color, tip) = match self.active_page() {
             None => ('B', theme::TEXT_WEAK, "Engine wird gestartet …".to_owned()),
             Some(p) => {
@@ -1918,30 +2047,30 @@ impl Yul {
             }
         };
         let label = theme::badge(format!(" {letter} "), color).strong();
-        as_button(ui.add(egui::Label::new(label).sense(egui::Sense::click())), &format!("Engine {letter}"))
-            .on_hover_text(tip)
-            .clicked()
+        let r = as_button(ui.add(egui::Label::new(label).sense(egui::Sense::click())), &format!("Engine {letter}"));
+        self.hint(&r, || tip);
+        r.clicked()
     }
 
-    /// Schild mit der Zahl blockierter Requests. Klick = „Diese Seite vollständig laden“.
-    fn compiler_badge(&self, ui: &mut egui::Ui) -> bool {
+    /// Schild „Blocker“ mit der Zahl blockierter Requests. Klick = „Diese Seite vollständig laden“.
+    fn compiler_badge(&mut self, ui: &mut egui::Ui) -> bool {
         let c = self.compiler.borrow();
         let p = c.page();
         let (text, color, tip) = if !c.enabled {
-            ("aus".to_owned(), theme::TEXT_WEAK, "Seiten-Compiler ist in den Einstellungen abgeschaltet.".to_owned())
+            ("aus".to_owned(), theme::TEXT_WEAK, "Der Blocker ist in den Einstellungen abgeschaltet.".to_owned())
         } else if p.full_load {
             (
                 // Schutz für diese Seite abgeschaltet: Vorsicht.
                 "voll".to_owned(),
                 theme::DANGER,
                 format!(
-                    "{} wird vollständig geladen (kein Filter, kein Budget).\nKlick: Seiten-Compiler wieder einschalten.",
+                    "{} wird vollständig geladen (kein Blocker, kein Budget).\nKlick: Blocker wieder einschalten.",
                     p.site.as_deref().unwrap_or("Diese Seite")
                 ),
             )
         } else {
             let mut tip = format!(
-                "Seiten-Compiler\n{} von {} Requests blockiert ({} durch Skript-Budget)\n≈ {} KB eingespart (geschätzt)\nDrittanbieter-JS geladen: {} KB von {} KB Budget",
+                "Blocker für Werbung und Tracker\n{} von {} Requests blockiert ({} durch Skript-Budget)\n≈ {} KB eingespart (geschätzt)\nDrittanbieter-JS geladen: {} KB von {} KB Budget",
                 p.blocked(),
                 p.requests,
                 p.blocked_budget,
@@ -1961,12 +2090,12 @@ impl Yul {
             tip += "\n\nKlick: Diese Seite vollständig laden";
             (p.blocked().to_string(), theme::GOOD, tip)
         };
-        let label = theme::badge(format!(" Filter {text} "), color);
+        let label = theme::badge(format!(" Blocker {text} "), color);
         let clickable = c.enabled && p.site.is_some();
         drop(c);
         let r = ui.add(egui::Label::new(label).sense(egui::Sense::click()));
-        let r = if clickable { as_button(r, &format!("Filter {text}")) } else { r };
-        let r = r.on_hover_text(tip);
+        let r = if clickable { as_button(r, &format!("Blocker {text}")) } else { r };
+        self.hint(&r, || tip);
         clickable && r.clicked()
     }
 
@@ -2022,15 +2151,41 @@ impl Yul {
     fn stack_ui(&mut self, ui: &mut egui::Ui) {
         let live: HashMap<i64, LiveReason> =
             self.pages.iter().filter_map(|p| Some((p.snap?, p.live?))).collect();
+        let open = self.open_entries();
+        let can_split = self.can_split();
         let Overlay::Stack(stack) = &mut self.overlay else { return };
         let Some(files) = &self.snap_files else {
             ui.label("Snapshot-Ordner nicht verfügbar.");
             return;
         };
-        if let StackAction::Open(id) = stack.ui(ui, &self.store, files, &live) {
-            log::debug!("Stapel: {id} von {} öffnen", stack.len());
-            self.overlay = Overlay::None;
-            self.restore_entry(id);
+        let shown = stack::Shown { live: &live, open: &open, can_split };
+        match stack.ui(ui, &self.store, files, &shown) {
+            StackAction::None => {}
+            StackAction::Open(id) => {
+                log::debug!("Dashboard: {id} von {} öffnen", stack.len());
+                self.overlay = Overlay::None;
+                self.restore_entry(id);
+            }
+            StackAction::OpenSide(id) => {
+                log::debug!("Dashboard: {id} daneben öffnen");
+                self.overlay = Overlay::None;
+                self.open_in_split(id);
+            }
+            StackAction::OpenUrl(url) => {
+                self.overlay = Overlay::None;
+                self.leave_then(Then::Open(url));
+            }
+            StackAction::OpenUrlSide(url) => {
+                self.overlay = Overlay::None;
+                // Eintrag anlegen (oder den vorhandenen nehmen), dann wie eine Karte daneben.
+                let id = match self.store.snapshot_by_url(&url) {
+                    Ok(Some(id)) => Some(id),
+                    _ => self.store.create_snapshot(&url, self.router.choose(&url).0.letter()).ok(),
+                };
+                if let Some(id) = id {
+                    self.open_in_split(id);
+                }
+            }
         }
     }
 
@@ -2044,17 +2199,21 @@ impl Yul {
             ui.add_space(12.0);
 
             egui::Grid::new("settings").num_columns(2).spacing([16.0, 10.0]).show(ui, |ui| {
-                ui.label("Inkognito");
+                ui.label("Privat");
                 ui.vertical(|ui| {
-                    ui.checkbox(&mut draft.private_mode, "Beim Beenden alles vergessen")
-                        .on_hover_text("Verlauf, Stapel, Cookies, Logins und Website-Daten leben nur bis zum Beenden.");
-                    let note = match (self.private, draft.private_mode) {
-                        (true, true) => "Aktiv: Verlauf, Stapel, Cookies und Logins werden beim Beenden gelöscht. \
-                                         Daten aus früheren Sitzungen ohne Inkognito bleiben unberührt.",
-                        (false, false) => "Aus: Verlauf, Stapel und Logins bleiben gespeichert.",
-                        _ => "Gilt ab dem Neustart – „Speichern“ startet Yul neu.",
+                    ui.checkbox(&mut draft.private_mode, "Yul startet als privates Fenster")
+                        .on_hover_text("Verlauf, Dashboard, Cookies, Logins und Website-Daten leben nur bis zum Schließen.");
+                    let note = if self.private {
+                        "Dieses Fenster ist privat: Verlauf, Dashboard, Cookies und Logins werden beim Schließen gelöscht."
+                    } else {
+                        "Dieses Fenster ist normal: Verlauf, Dashboard und Logins bleiben gespeichert."
                     };
                     ui.label(RichText::new(note).small().weak());
+                    ui.label(
+                        RichText::new("Gilt für den nächsten Start. Ein Fenster im anderen Modus öffnet das Schild „privat“ in der Leiste.")
+                            .small()
+                            .weak(),
+                    );
                 });
                 ui.end_row();
 
@@ -2082,7 +2241,7 @@ impl Yul {
                     !draft.private_mode,
                     egui::Checkbox::new(&mut draft.restore_last_page, "Beim Start die zuletzt angezeigte Seite zurückholen"),
                 )
-                .on_disabled_hover_text("Im Inkognito-Modus merkt sich Yul keine Seite über das Beenden hinaus.");
+                .on_disabled_hover_text("Als privates Fenster merkt sich Yul keine Seite über das Beenden hinaus.");
                 ui.end_row();
 
                 {
@@ -2171,7 +2330,7 @@ impl Yul {
                             .hint_text("leer = Chat-Modell, z. B. nomic-embed-text"),
                     )
                     .labelled_by(label)
-                    .on_hover_text("Für die Stapel-Suche in natürlicher Sprache. Ohne KI sucht der Stapel im Volltext.");
+                    .on_hover_text("Für die Dashboard-Suche in natürlicher Sprache. Ohne KI sucht das Dashboard im Volltext.");
                     ui.end_row();
 
                     let label = ui.label("Web: API-Key").id;
@@ -2317,7 +2476,7 @@ impl Yul {
                 if ui.button(format!("Verlauf löschen ({n} Einträge)")).clicked() {
                     action = Some("clear_history");
                 }
-                if ui.button(format!("Stapel leeren ({snaps} Seiten)")).clicked() {
+                if ui.button(format!("Dashboard leeren ({snaps} Seiten)")).clicked() {
                     action = Some("clear_stack");
                 }
                 if ui.button("Cookies & Website-Daten löschen").clicked() {
@@ -2326,12 +2485,12 @@ impl Yul {
             });
             if self.private {
                 ui.label(
-                    RichText::new("Inkognito: Hier zählen nur die Daten dieser Sitzung, sie werden beim Beenden ohnehin gelöscht.")
+                    RichText::new("Privates Fenster: Hier zählen nur die Daten dieses Fensters, sie werden beim Schließen ohnehin gelöscht.")
                         .small()
                         .weak(),
                 );
             } else {
-                ui.label(RichText::new("Geparkte Seiten altern nach 7 Tagen automatisch in den Verlauf.").small().weak());
+                ui.label(RichText::new("Seiten im Dashboard wandern nach 7 Tagen ohne Besuch in den Verlauf.").small().weak());
             }
             ui.label(
                 RichText::new(format!("Datenordner: {}", self.data_dir.display()))
@@ -2371,15 +2530,9 @@ impl Yul {
                         c.enabled = s.compiler_enabled;
                         c.set_budget_kb(s.script_budget_kb);
                     }
-                    let restart = s.private_mode != self.private;
                     self.settings = s;
                     self.after_ai_mode_change();
                     self.pool_dirty = true;
-                    // Inkognito umgeschaltet: gilt ab dem Start.
-                    if restart {
-                        self.restart_on_exit = true;
-                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-                    }
                 }
             }
             Some("cancel") => {
@@ -2455,8 +2608,9 @@ impl Yul {
         for v in live {
             self.close_page(v);
         }
+        let open = self.open_entries();
         for id in self.store.snapshot_ids().unwrap_or_default() {
-            if Some(id) != self.current {
+            if !open.contains(&id) {
                 let _ = self.store.delete_snapshot(id);
                 if let Some(f) = &self.snap_files {
                     f.remove(id);
@@ -2483,7 +2637,7 @@ impl Yul {
             row(ui, "Navigationen / Wiederherstellungen", &format!("{} / {}", self.navigations, self.restores), "–");
             let live = self.pages.iter().filter(|p| p.live.is_some()).count();
             row(ui, "WebViews (davon live geparkt)", &format!("{} ({live})", self.pages.len()), &format!("live max. {MAX_LIVE}"));
-            row(ui, "Stapel-Einträge", &self.store.snapshot_ids().map_or(0, |v| v.len()).to_string(), "–");
+            row(ui, "Dashboard-Einträge", &self.store.snapshot_ids().map_or(0, |v| v.len()).to_string(), "–");
             row(ui, "Verlaufseinträge", &self.store.history_len().unwrap_or(0).to_string(), "–");
             let engine = match self.active_page() {
                 Some(p) => format!("{} – {}", p.engine.kind.letter(), p.route.describe()),
@@ -2524,7 +2678,7 @@ impl Yul {
             );
             let saver = self.power.current().reason().map_or("aus".to_owned(), |r| format!("an ({r})"));
             row(ui, "Sparmodus (kein Vorladen)", &saver, "–");
-            row(ui, "Stapel-Suche (Embeddings)", &self.indexer.status, "–");
+            row(ui, "Dashboard-Suche (Embeddings)", &self.indexer.status, "–");
             let checked = self.updater.checked().map_or(String::new(), |t| {
                 format!(", geprüft vor {} min", t.elapsed().as_secs() / 60)
             });
@@ -2825,15 +2979,34 @@ impl eframe::App for Yul {
             0.0
         };
         let item_gap = ui.spacing().item_spacing.y;
-        let menu_h = if self.menu_open { MENU_ITEMS as f32 * (MENU_ITEM_HEIGHT + item_gap) + 2.0 * MENU_PADDING + 12.0 } else { 0.0 };
+        let menu_h = if self.menu_open {
+            MENU_ITEMS as f32 * (MENU_ITEM_HEIGHT + item_gap) + MENU_VERSION_HEIGHT + item_gap + 2.0 * MENU_PADDING + 12.0
+        } else {
+            0.0
+        };
+        // Hinweis zum Leistenelement unter der Maus – nicht neben Menü und Vorschlägen.
+        let hint = self.update_bar_hint(&ctx).filter(|_| menu_h == 0.0 && suggestions_h == 0.0);
+        let hint_h = hint.as_ref().map_or(0.0, |(_, g)| g.size().y + 2.0 * HINT_PADDING + 8.0);
+        let push_down = suggestions_h + menu_h + hint_h;
 
         let content = egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(page_bg))
             .show(ui, |ui| {
-                let rect = ui.max_rect();
+                let full = ui.max_rect();
                 let overlay = !matches!(self.overlay, Overlay::None);
+                // Geteilte Ansicht: Kopfzeilen zeichnen; weiter geht es mit dem aktiven Feld.
+                let rect = if overlay || self.split.is_empty() {
+                    self.pane_rects.clear();
+                    full
+                } else {
+                    self.split_ui(ui, full, push_down)
+                };
                 if !overlay && self.reveal.is_some() {
                     self.reveal_ui(ui, rect);
+                }
+                if let Some((x, galley)) = hint {
+                    ui.add_space(4.0);
+                    hint_ui(ui, x, galley);
                 }
                 if suggestions_h > 0.0 {
                     ui.add_space(4.0);
@@ -2862,7 +3035,8 @@ impl eframe::App for Yul {
             })
             .inner;
 
-        self.place_webview(&ctx, content, suggestions_h + menu_h);
+        self.place_webview(&ctx, content, push_down);
+        self.place_side_views(&ctx, push_down);
 
         if self.omnibox_ready.is_none() && self.frames >= 1 {
             self.omnibox_ready = Some(self.t0.elapsed());
@@ -2986,23 +3160,28 @@ fn icon_button(ui: &mut egui::Ui, icon: Icon, active: bool) -> egui::Response {
     resp
 }
 
-/// KI-Schalter in der Leiste (Aus → Lokal → Web). `true` = angeklickt.
-fn ai_switch(ui: &mut egui::Ui, settings: &Settings) -> bool {
-    use yul_core::AiMode;
-    let tip = match settings.ai_mode {
-        AiMode::Off => "KI ist aus – es läuft kein Modell. Klick: Lokal",
-        AiMode::Local => "KI lokal – Seiteninhalte bleiben auf diesem Rechner. Klick: Web",
-        AiMode::Web => "KI Web – Anfragen gehen an den eingestellten Endpunkt. Klick: Aus",
-    };
-    // Gleicher Stil wie „Stapel“ und „Filter“, damit alle Schilder gleich gut lesbar sind.
-    let (text, name) = match settings.ai_mode {
-        AiMode::Off => (theme::badge_off(" KI aus "), "KI aus"),
-        AiMode::Local => (theme::badge(" KI lokal ", theme::GOOD), "KI lokal"),
-        AiMode::Web => (theme::badge(" KI Web ", theme::INFO), "KI Web"),
-    };
-    as_button(ui.add(egui::Label::new(text).sense(egui::Sense::click())), name)
-        .on_hover_text(format!("{tip}\nStrg+J: Seite zusammenfassen · ? in der Omnibox: Frage zur Seite"))
-        .clicked()
+/// Hinweis-Streifen unter der Leiste (siehe [`BarHint`]), links bündig mit dem Element,
+/// notfalls nach links verschoben, damit er ins Fenster passt.
+fn hint_ui(ui: &mut egui::Ui, x: f32, galley: std::sync::Arc<egui::Galley>) {
+    let size = galley.size() + egui::vec2(2.0 * HINT_PADDING, 2.0 * HINT_PADDING);
+    let area = ui.max_rect();
+    let left = x.min(area.right() - size.x - 8.0).max(area.left());
+    let top = ui.cursor().top();
+    let rect = egui::Rect::from_min_size(egui::pos2(left, top), size);
+    ui.allocate_space(egui::vec2(area.width(), size.y));
+    let painter = ui.painter();
+    painter.rect_filled(rect, 6.0, theme::SURFACE);
+    painter.rect_stroke(rect, 6.0, egui::Stroke::new(1.0, theme::ACCENT), egui::StrokeKind::Inside);
+    painter.galley(rect.min + egui::vec2(HINT_PADDING, HINT_PADDING), galley, theme::TEXT);
+}
+
+/// Fenstermodus aus der Befehlszeile: `--private` / `--normal` (sonst die Einstellung).
+fn window_mode_arg() -> Option<bool> {
+    std::env::args().skip(1).find_map(|a| match a.as_str() {
+        "--private" => Some(true),
+        "--normal" => Some(false),
+        _ => None,
+    })
 }
 
 /// Profilordner (`%LOCALAPPDATA%\Yul\data`); ein altes Lenny-Profil wird übernommen

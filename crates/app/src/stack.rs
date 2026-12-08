@@ -1,4 +1,5 @@
-//! Der Stapel (Strg+K): Rasteransicht aller geparkten Seiten. Tippen sucht – in Titel,
+//! Das Dashboard (Strg+K, im Code „Stapel“): Rasteransicht aller Seiten – der sichtbaren
+//! (als „offen“ markiert) und der geparkten. Tippen sucht – in Titel,
 //! Adresse und Seitentext, mit Zeitangaben („von Dienstag“) und, wenn die KI an ist,
 //! zusätzlich über Embeddings (siehe [`yul_core::search`]). Filter nach Art der Seite
 //! (Suche, Shopping, Social Media …, siehe [`yul_core::category`]), sortierbar nach
@@ -17,7 +18,7 @@ use egui::{Color32, ColorImage, Key, Modifiers, RichText, TextureHandle, Texture
 use yul_core::category::{Category, fmt_duration};
 use yul_core::search::{self, TimeRange};
 use yul_core::snapshot::{LiveReason, SnapshotFiles, THUMB_WIDTH};
-use yul_core::{Snapshot, Store};
+use yul_core::{HistoryEntry, Snapshot, Store};
 
 use crate::theme;
 
@@ -36,6 +37,8 @@ const IMG_H: f32 = 150.0;
 const TEXT_H: f32 = 62.0;
 const GAP: f32 = 14.0;
 const MAX_ITEMS: usize = 300;
+/// So viele zuletzt besuchte Seiten (ohne eigene Karte) zeigt das Dashboard.
+const MAX_RECENT: usize = 40;
 
 /// Dekodiert ein WebP-Bild (verlustbehaftet oder verlustfrei) für egui.
 pub fn decode_webp(bytes: &[u8]) -> Option<ColorImage> {
@@ -95,6 +98,22 @@ pub fn load_texture(ctx: &egui::Context, name: &str, path: &std::path::Path) -> 
 pub enum StackAction {
     None,
     Open(i64),
+    /// In der geteilten Ansicht neben der jetzigen Seite öffnen.
+    OpenSide(i64),
+    /// Seite aus „Zuletzt besucht“ (noch ohne eigenen Eintrag) öffnen …
+    OpenUrl(String),
+    /// … bzw. daneben öffnen.
+    OpenUrlSide(String),
+}
+
+/// Was das Dashboard über die angezeigten Seiten wissen muss.
+pub struct Shown<'a> {
+    /// Live geparkte Seiten (laufen unsichtbar weiter).
+    pub live: &'a HashMap<i64, LiveReason>,
+    /// Gerade sichtbare Einträge (die Seite bzw. alle Felder der geteilten Ansicht).
+    pub open: &'a HashSet<i64>,
+    /// Ist in der geteilten Ansicht noch ein Feld frei?
+    pub can_split: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -128,7 +147,11 @@ pub struct Stack {
     /// Als Inhalt einer neuen, leeren Seite (nach „+“).
     new_page: bool,
     selected: usize,
-    exclude: Option<i64>,
+    /// Die sichtbare Seite: steht mit im Dashboard, ist aber nicht vorausgewählt (Strg+K,
+    /// Enter führt wie bisher zur vorigen Seite).
+    current: Option<i64>,
+    /// Zuletzt besuchte Seiten aus dem Verlauf, die keine eigene Karte haben.
+    recent: Vec<HistoryEntry>,
     /// Vorschaubilder; `None` = wird geladen oder fehlt. Werden beim Schließen freigegeben.
     thumbs: HashMap<i64, Option<TextureHandle>>,
     rx: Option<Receiver<(i64, Option<ColorImage>)>>,
@@ -147,8 +170,8 @@ pub struct Stack {
 }
 
 impl Stack {
-    /// `exclude` ist der gerade angezeigte Eintrag – er ist nicht geparkt.
-    pub fn new(store: &Store, exclude: Option<i64>, semantic: Option<Semantic>, offset_min: i32) -> Self {
+    /// `current` ist der gerade angezeigte Eintrag.
+    pub fn new(store: &Store, current: Option<i64>, semantic: Option<Semantic>, offset_min: i32) -> Self {
         let mut s = Self {
             query: String::new(),
             all: Vec::new(),
@@ -157,7 +180,8 @@ impl Stack {
             sort: Sort::Recent,
             new_page: false,
             selected: 0,
-            exclude,
+            current,
+            recent: Vec::new(),
             thumbs: HashMap::new(),
             rx: None,
             focus_id: egui::Id::unique("yul-stack-filter"),
@@ -197,7 +221,7 @@ impl Stack {
             Sort::Visits => self.items.sort_by(|a, b| b.visits.cmp(&a.visits).then(b.active_ms.cmp(&a.active_ms))),
             Sort::Time => self.items.sort_by(|a, b| b.active_ms.cmp(&a.active_ms).then(b.visits.cmp(&a.visits))),
         }
-        self.selected = 0;
+        self.selected = self.items.iter().position(|s| Some(s.id) != self.current).unwrap_or(0);
     }
 
     /// Anzahl je Art (ohne Filter), in fester Reihenfolge, nur vorhandene.
@@ -241,8 +265,12 @@ impl Stack {
                 self.embed_due = Some(Instant::now() + EMBED_DELAY);
             }
         }
-        self.items.retain(|s| Some(s.id) != self.exclude);
         self.all = std::mem::take(&mut self.items);
+        // Zuletzt besucht: auch Seiten, die nur per Link-Klick in einem Eintrag aufgerufen
+        // wurden – ohne die, die schon als Karte da sind.
+        let recent = if q.is_empty() { store.recent_history(MAX_RECENT) } else { store.suggest(&q, MAX_RECENT) };
+        let cards: HashSet<&str> = self.all.iter().map(|s| s.url.as_str()).collect();
+        self.recent = recent.unwrap_or_default().into_iter().filter(|h| !cards.contains(h.url.as_str())).collect();
         self.apply_view();
     }
 
@@ -299,7 +327,6 @@ impl Stack {
             ids.len()
         );
         let mut items = store.snapshots_by_ids(&ids).unwrap_or_default();
-        items.retain(|s| Some(s.id) != self.exclude);
         items.truncate(MAX_ITEMS);
         if !items.is_empty() {
             self.all = items;
@@ -357,7 +384,7 @@ impl Stack {
         ui: &mut egui::Ui,
         store: &Store,
         files: &SnapshotFiles,
-        live: &HashMap<i64, LiveReason>,
+        shown: &Shown<'_>,
     ) -> StackAction {
         let ctx = ui.ctx().clone();
         self.load_thumbs(&ctx, files);
@@ -370,7 +397,7 @@ impl Stack {
             let hint = if self.all.is_empty() {
                 "Adresse oder Suchbegriff oben eingeben."
             } else {
-                "Die vorige Seite liegt jetzt im Stapel. Adresse oben eingeben – oder hier weitermachen."
+                "Die vorige Seite liegt jetzt im Dashboard. Adresse oben eingeben – oder hier weitermachen."
             };
             ui.label(RichText::new(hint).weak());
             ui.add_space(16.0);
@@ -379,10 +406,16 @@ impl Stack {
             }
         }
         ui.horizontal(|ui| {
-            ui.heading("Stapel");
-            let what = if self.query.trim().is_empty() { "geparkte Seiten" } else { "Treffer" };
+            ui.heading("Dashboard");
+            let n = self.items.len();
+            let what = match (self.query.trim().is_empty(), n) {
+                (false, _) => "Treffer",
+                (true, 1) => "Seite",
+                (true, _) => "Seiten",
+            };
             let keys = if self.new_page { "Strg+K" } else { "Strg+K · Esc" };
-            ui.label(RichText::new(format!("{} {what} · {keys}", self.items.len())).weak());
+            let split = if shown.can_split { " · Umschalt+Enter oder „daneben“: nebeneinander öffnen" } else { "" };
+            ui.label(RichText::new(format!("{n} {what} · {keys}{split}")).weak());
             if self.embed_due.is_some() || self.query_rx.is_some() {
                 ui.spinner();
             } else if self.ai_used {
@@ -392,12 +425,12 @@ impl Stack {
         ui.add_space(8.0);
         let edit = egui::TextEdit::singleline(&mut self.query)
             .id(self.focus_id)
-            .hint_text("Suchen: Titel, Adresse, Inhalt – z. B. „Coworking-Preise von Dienstag“")
+            .hint_text("Suchen: Titel, Adresse, Inhalt – z. B. „Preise von Dienstag“")
             .desired_width(420.0)
             .margin(egui::vec2(10.0, 6.0));
         let resp = ui.add(edit);
         // Bildschirmleser: Name des Felds (der Platzhaltertext zählt nicht).
-        ui.ctx().accesskit_node_builder(resp.id, |node| node.set_label("Stapel durchsuchen"));
+        ui.ctx().accesskit_node_builder(resp.id, |node| node.set_label("Dashboard durchsuchen"));
         // Als neue Seite gehört die Tastatur der Adressleiste – das Suchfeld nur nach Klick.
         if !resp.has_focus() && !self.new_page {
             resp.request_focus();
@@ -412,29 +445,35 @@ impl Stack {
         self.filter_bar(ui);
         ui.add_space(12.0);
 
+        // „Zuletzt besucht“ hat keine Art – nur ohne Art-Filter zeigen.
+        let recent = if self.filter.is_none() { self.recent.as_slice() } else { &[] };
         if self.items.is_empty() {
             ui.label(if !self.all.is_empty() {
                 "Nichts in dieser Art."
             } else if self.query.is_empty() {
-                "Noch nichts geparkt. Wer eine Seite verlässt, findet sie hier wieder."
+                "Noch keine Seiten. Jede Seite, die du öffnest, erscheint hier."
             } else {
                 "Keine Treffer."
             });
-            return StackAction::None;
+            if recent.is_empty() {
+                return StackAction::None;
+            }
         }
 
         let cols = (((ui.available_width() + GAP) / (CARD_W + GAP)).floor() as usize).max(1);
         let n = self.items.len();
-        let (l, r, u, d, enter) = if !keyboard {
-            (false, false, false, false, false)
+        let (l, r, u, d, enter, side) = if !keyboard || n == 0 {
+            (false, false, false, false, false, false)
         } else {
             ui.input_mut(|i| {
+                let enter = i.key_pressed(Key::Enter);
                 (
                     i.consume_key(Modifiers::NONE, Key::ArrowLeft),
                     i.consume_key(Modifiers::NONE, Key::ArrowRight),
                     i.consume_key(Modifiers::NONE, Key::ArrowUp),
                     i.consume_key(Modifiers::NONE, Key::ArrowDown),
-                    i.key_pressed(Key::Enter),
+                    enter && !i.modifiers.shift,
+                    enter && i.modifiers.shift,
                 )
             })
         };
@@ -450,6 +489,10 @@ impl Stack {
         if enter {
             return StackAction::Open(self.items[self.selected].id);
         }
+        if side {
+            let id = self.items[self.selected].id;
+            return if shown.can_split && !shown.open.contains(&id) { StackAction::OpenSide(id) } else { StackAction::Open(id) };
+        }
 
         let mut action = StackAction::None;
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
@@ -459,16 +502,36 @@ impl Stack {
                     for (col, snap) in chunk.iter().enumerate() {
                         let i = row * cols + col;
                         let thumb = self.thumbs.get(&snap.id).and_then(Option::as_ref);
-                        let resp = card(ui, snap, thumb, i == self.selected, live.get(&snap.id).copied());
+                        let open = shown.open.contains(&snap.id);
+                        let state = CardState {
+                            selected: i == self.selected,
+                            live: shown.live.get(&snap.id).copied(),
+                            open,
+                            side: shown.can_split && !open,
+                        };
+                        let (resp, side) = card(ui, snap, thumb, &state);
                         if moved && i == self.selected {
                             resp.scroll_to_me(None);
                         }
-                        if resp.clicked() {
+                        if side {
+                            action = StackAction::OpenSide(snap.id);
+                        } else if resp.clicked() {
                             action = StackAction::Open(snap.id);
                         }
                     }
                 });
                 ui.add_space(GAP);
+            }
+            if !recent.is_empty() {
+                ui.add_space(8.0);
+                ui.label(RichText::new("Zuletzt besucht").strong());
+                ui.label(RichText::new("Auch Seiten, die du über Links in einer Seite aufgerufen hast.").small().weak());
+                ui.add_space(6.0);
+                for h in recent {
+                    if let Some(a) = recent_row(ui, h, shown.can_split) {
+                        action = a;
+                    }
+                }
             }
         });
         action
@@ -524,13 +587,42 @@ fn category_color(c: Category) -> Color32 {
     }
 }
 
-fn card(
-    ui: &mut egui::Ui,
-    snap: &Snapshot,
-    thumb: Option<&TextureHandle>,
+/// Eine Zeile unter „Zuletzt besucht“: Titel, Adresse, Zeit; Klick öffnet, „daneben“ teilt.
+fn recent_row(ui: &mut egui::Ui, h: &HistoryEntry, can_split: bool) -> Option<StackAction> {
+    let mut action = None;
+    ui.horizontal(|ui| {
+        let title = if h.title.is_empty() { h.url.as_str() } else { h.title.as_str() };
+        let host = h.url.split("://").nth(1).and_then(|r| r.split('/').next()).unwrap_or(&h.url);
+        let age = crate::app::fmt_age((h.last_visit_ms / 1000).max(0) as u64);
+        let width = (ui.available_width() - if can_split { 90.0 } else { 0.0 }).clamp(200.0, 900.0);
+        // Mit „Kürzel“-Text rechts steht der Titel links (wie im Menü).
+        let b = egui::Button::new(RichText::new(title).size(13.0))
+            .shortcut_text(RichText::new(format!("{host} · {age}")).size(12.0))
+            .frame_when_inactive(false)
+            .truncate()
+            .min_size(egui::vec2(width, 26.0));
+        let r = ui.add_sized([width, 26.0], b).on_hover_text(&h.url);
+        if r.clicked() {
+            action = Some(StackAction::OpenUrl(h.url.clone()));
+        }
+        if can_split && ui.button(RichText::new("daneben").size(12.0)).clicked() {
+            action = Some(StackAction::OpenUrlSide(h.url.clone()));
+        }
+    });
+    action
+}
+
+struct CardState {
     selected: bool,
     live: Option<LiveReason>,
-) -> egui::Response {
+    /// Gerade sichtbar (Seite oder Feld der geteilten Ansicht).
+    open: bool,
+    /// Knopf „daneben“ zeigen.
+    side: bool,
+}
+
+/// Eine Karte. Zweiter Wert: Knopf „daneben“ angeklickt.
+fn card(ui: &mut egui::Ui, snap: &Snapshot, thumb: Option<&TextureHandle>, state: &CardState) -> (egui::Response, bool) {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(CARD_W, IMG_H + TEXT_H), egui::Sense::click());
     let resp = resp.on_hover_text(&snap.url);
     let visuals = ui.visuals().clone();
@@ -576,7 +668,9 @@ fn card(
         let title = if snap.title.is_empty() { snap.host() } else { &snap.title };
         ui.add(egui::Label::new(RichText::new(title).strong()).truncate().selectable(false));
         ui.horizontal(|ui| {
-            if let Some(l) = live {
+            if state.open {
+                ui.label(RichText::new(" offen ").small().color(Color32::BLACK).background_color(theme::ACCENT));
+            } else if let Some(l) = state.live {
                 ui.label(RichText::new(format!(" live: {} ", l.label())).small().color(Color32::BLACK).background_color(theme::INFO));
             }
             let meta = format!("{} · {}", snap.host(), crate::app::fmt_age((snap.parked_ms / 1000) as u64));
@@ -587,8 +681,23 @@ fn card(
         ui.add(egui::Label::new(RichText::new(usage).small().weak()).truncate().selectable(false));
     }
 
-    if selected {
+    if state.selected {
         painter.rect_stroke(rect, 6.0, egui::Stroke::new(2.0, theme::ACCENT), egui::StrokeKind::Inside);
     }
-    resp
+
+    // „daneben“ oben rechts auf dem Bild: in der geteilten Ansicht öffnen. Liegt über der
+    // Karte (später hinzugefügt) und bekommt deshalb den Klick.
+    let mut side = false;
+    if state.side {
+        let size = egui::vec2(70.0, 22.0);
+        let r = egui::Rect::from_min_size(egui::pos2(img_rect.right() - size.x - 6.0, img_rect.top() + 6.0), size);
+        let button = egui::Button::new(RichText::new("daneben").size(12.0).color(theme::TEXT)).fill(theme::SURFACE);
+        // Eigener Kind-Bereich wie beim Text: belegt keinen Platz in der Kartenreihe.
+        let child = &mut ui.new_child(
+            egui::UiBuilder::new().max_rect(r).layout(egui::Layout::centered_and_justified(egui::Direction::TopDown)),
+        );
+        let b = child.add(button).on_hover_text("Neben der jetzigen Seite öffnen (bis zu 4 Seiten)");
+        side = b.clicked();
+    }
+    (resp, side)
 }

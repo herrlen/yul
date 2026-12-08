@@ -55,6 +55,8 @@ pub enum EngineEvent {
     Hover(String),
     /// Links im sichtbaren Bereich (Live-Signal).
     Links(Vec<String>),
+    /// Klick in die Seite (geteilte Ansicht: ihr Feld wird aktiv).
+    Pointer,
     /// Die Seite wollte zu einer vorgeladenen URL – Navigation abgebrochen, Yul schaltet um.
     UsePrerender(String),
     /// „Zurück“ ging nicht: die Ansicht hat keinen früheren Eintrag (Servo meldet das
@@ -100,6 +102,8 @@ const PREDICT_SCRIPT: &str = r#"
   };
   addEventListener('load', () => setTimeout(report, 500));
   addEventListener('scroll', () => { clearTimeout(st); st = setTimeout(report, 1000); }, { passive: true });
+  // Geteilte Ansicht: Klick in die Seite macht ihr Feld zum aktiven.
+  addEventListener('pointerdown', () => window.ipc.postMessage('pane'), true);
 })();
 "#;
 
@@ -401,6 +405,10 @@ fn handle_ipc(id: ViewId, body: &str, comp: &RefCell<Compiler>, ctx: &egui::Cont
             return;
         }
         log::warn!("Seite [{id}] wollte ein Yul-Kürzel auslösen ({name:.20}) – ignoriert");
+        return;
+    }
+    if body == "pane" {
+        send(EngineEvent::Pointer);
         return;
     }
     if let Some(json) = body.strip_prefix("health:") {

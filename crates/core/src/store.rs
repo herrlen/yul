@@ -238,6 +238,18 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Zuletzt besuchte Seiten, neueste zuerst (Dashboard: auch Seiten, die per Link-Klick
+    /// im selben Eintrag aufgerufen wurden).
+    pub fn recent_history(&self, limit: usize) -> Result<Vec<HistoryEntry>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT url, title, visit_count, last_visit FROM history ORDER BY last_visit DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit as i64], |r| {
+            Ok(HistoryEntry { url: r.get(0)?, title: r.get(1)?, visit_count: r.get(2)?, last_visit_ms: r.get(3)? })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Löscht den gesamten Verlauf (samt gelernter Übergänge für die Vorhersage).
     pub fn clear_history(&self) -> Result<()> {
         self.conn.execute_batch("DELETE FROM history; DELETE FROM transitions; DELETE FROM page_transitions;")?;
@@ -724,6 +736,19 @@ mod tests {
         assert_eq!(hits[0].visit_count, 2);
         assert_eq!(hits[0].title, "Beispiel");
         assert_eq!(s.history_len()?, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn recent_history_newest_first() -> Result<()> {
+        let s = Store::open_in_memory()?;
+        for url in ["https://a.test/", "https://b.test/", "https://c.test/"] {
+            s.record_visit(url)?;
+            std::thread::sleep(std::time::Duration::from_millis(3));
+        }
+        s.record_visit("https://a.test/")?;
+        let urls: Vec<String> = s.recent_history(2)?.into_iter().map(|h| h.url).collect();
+        assert_eq!(urls, ["https://a.test/", "https://c.test/"]);
         Ok(())
     }
 

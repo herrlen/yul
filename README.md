@@ -19,14 +19,16 @@ Yul hieß bis Dezember 2026 **Lenny**. Beim ersten Start übernimmt Yul ein alte
 - **Kosmetische Filter:** Seitenspezifische und generische Ausblende-Regeln (`##`). Ein Skript meldet die Klassen und IDs der Seite, Yul antwortet mit passendem CSS.
 - **Stufe 2 – Consent-Banner:** Erkennt OneTrust, Cookiebot, Usercentrics (v2/v3), Didomi, consentmanager, Sourcepoint, Borlabs, Klaro, CookieYes, Complianz, iubenda und CookieFirst und klickt **nur „Ablehnen“**. Zugestimmt wird nie. Gibt es keine Ablehnen-Option („Pay or OK“), tut Yul nichts.
 - **Stufe 3 – Skript-Budget:** max. 500 KB Drittanbieter-JS pro Seite (einstellbar). Darüber werden weitere Drittanbieter-Skripte blockiert. Erstanbieter-Skripte nie, auch nicht die eigenen CDNs des Betreibers (z. B. `chefkoch-cdn.de` für `chefkoch.de`).
-- **Schild in der Leiste** („Filter 12“): Blockiert-Zähler, Details per Tooltip. **Klick = „Diese Seite vollständig laden“** für die ganze Domain (Filter, Kosmetik, Consent und Budget aus), die Seite wird neu geladen. Ausnahmen lassen sich in den Einstellungen verwalten.
+- **Schild in der Leiste** („Blocker 12“): Blockiert-Zähler, Details als Hinweis-Streifen unter der Leiste (Maus kurz draufhalten; egui-Tooltips lägen unter der WebView). **Klick = „Diese Seite vollständig laden“** für die ganze Domain (Filter, Kosmetik, Consent und Budget aus), die Seite wird neu geladen. Ausnahmen lassen sich in den Einstellungen verwalten.
 - **Debug-Panel:** Requests, Drittanbieter, blockiert (Filter/Budget), eingesparte KB (geschätzt), geladenes Drittanbieter-JS, Kosmetik-Regeln, abgelehnte Banner – je Seite und Sitzung.
 
 ### Phase 3: Snapshots statt Tabs
 - **Parken:** Wer über die Omnibox, ein Popup oder den Stapel woanders hingeht, parkt die aktuelle Seite. Ein Eintrag im Stapel entspricht einem „Tab“; Link-Klicks innerhalb einer Seite bleiben im selben Eintrag. Es gibt kein „Tab schließen“.
 - **Ein Snapshot speichert:** URL, Titel, Favicon-Adresse, Scroll-Position, Formularfelder und Engine (B) in SQLite, dazu den Viewport als WebP und ein Vorschaubild (`%LOCALAPPDATA%\Yul\data\snapshots`). Die Bilder liefert WebView2 direkt als WebP (DevTools `Page.captureScreenshot`).
 - **Formularfelder:** Gesichert werden nur Felder, die der Nutzer selbst bearbeitet hat. Passwort-, Kreditkarten- und Einmalcode-Felder werden nie gesichert. Was die Seite selbst per Skript setzt (z. B. Einstellungs-Schalter), wird weder gesichert noch überschrieben.
-- **Stapel (`Strg+K` oder Knopf „Stapel“):** Raster aller geparkten Seiten mit Vorschaubild, Titel, Domain und Alter. Tippen sucht in Titel, Adresse und Seitentext (siehe Phase 6, Stapel-Suche), Pfeiltasten + Enter öffnen. Der Stapel öffnet sofort; die Seite bleibt nur noch ca. 150 ms sichtbar, bis ihr Screenshot fertig ist.
+- **Dashboard (`Strg+K` oder Knopf „Dashboard“, im Code „Stapel“):** Raster aller Seiten mit Vorschaubild, Titel, Domain und Alter – die gerade sichtbare(n) mit Schild „offen“, Vorauswahl ist die vorige Seite (Strg+K, Enter = zurück zur letzten). Darunter „Zuletzt besucht“ aus dem Verlauf: auch Seiten, die nur per Link-Klick in einem Eintrag aufgerufen wurden. Tippen sucht in Titel, Adresse und Seitentext (siehe Phase 6, Stapel-Suche), Pfeiltasten + Enter öffnen. Das Dashboard öffnet sofort; die Seite bleibt nur noch ca. 150 ms sichtbar, bis ihr Screenshot fertig ist.
+- **Geteilte Ansicht** (`crates/app/src/app/split.rs`): „daneben“ auf einer Karte oder Zeile (oder Umschalt+Enter) öffnet die Seite neben der jetzigen – bis zu 4 Felder (2 nebeneinander, 3 = links eins/rechts zwei, 4 = 2 × 2). Jedes Feld hat eine Kopfzeile mit Titel und „×“; das aktive ist orange, Adressleiste, Zurück/Vor, Blocker und Snapshots gelten für das aktive. Klick in eine Seite oder ihre Kopfzeile macht das Feld aktiv (die Seite meldet `pointerdown` per IPC). Navigiert das aktive Feld, bleibt das Feld an seinem Platz.
+- **Private und normale Fenster:** Das Schild „privat“ in der Leiste öffnet ein Fenster im anderen Modus als eigenen Prozess (`--private`/`--normal`); orange = dieses Fenster ist privat, grau = normal. Private Fenster haben eine Datenbank im Arbeitsspeicher und einen eigenen Website-Datenordner, der beim Schließen gelöscht wird. Die Einstellung „Yul startet als privates Fenster“ gilt für den nächsten Start (kein Neustart mehr).
 - **Wiederherstellen:**
   1. Der Screenshot erscheint sofort.
   2. Die Seite lädt verdeckt neu, Scroll-Position und Formulare werden zurückgeschrieben.
@@ -73,7 +75,7 @@ Yul hieß bis Dezember 2026 **Lenny**. Beim ersten Start übernimmt Yul ein alte
 | Kürzel | Funktion |
 |---|---|
 | `Strg+L` / `F6` / einfach tippen beim Start | Omnibox |
-| `Strg+K` | Stapel |
+| `Strg+K` | Dashboard |
 | `Strg+,` | Einstellungen |
 | `Strg+Shift+D` | Debug-Panel |
 | `Alt+←/→`, `F5` / `Strg+R` | Zurück / Vor / Neu laden |
@@ -93,7 +95,7 @@ Yul hieß bis Dezember 2026 **Lenny**. Beim ersten Start übernimmt Yul ein alte
 
 ### Phase 6: KI mit Schalter
 Code: `crates/core/src/ai.rs` (Sperrliste, Lokal-Prüfung, Prompts, Antworten auswerten – getestet), `crates/app/src/app/ai.rs` (Anfragen, Overlay).
-- **Schalter** rechts in der Leiste (Klick: Aus → Lokal → Web) und in den Einstellungen. Anzeige: „KI aus“ durchgestrichen, „💻 KI lokal“ grün, „☁ KI Web“ blau. Standard: Aus – dann läuft kein KI-Code, kein Thread, keine Verbindung.
+- **Schalter** in den Einstellungen (Aus / Lokal / Web). Seit Dezember 2026 nicht mehr in der Leiste: ohne lokales Modell oder eingetragenen Web-Endpunkt tat der Klick dort nichts. Standard: Aus – dann läuft kein KI-Code, kein Thread, keine Verbindung.
 - **Lokal**: OpenAI-kompatibler Endpunkt auf diesem Rechner (Standard Ollama `http://127.0.0.1:11434/v1`, LM Studio `:1234/v1`, llama.cpp-Server). Andere Adressen lehnt Yul im Lokal-Modus ab. Modell leer = das erste, das `/models` meldet.
 - **Web**: beliebiger OpenAI-kompatibler Endpunkt (Cloud oder eigener GPU-Server), Modell, API-Key in der Windows-Anmeldeinformationsverwaltung (`Yul/ai-web-key`). Vor dem ersten Senden (und nach jeder Änderung der Endpunkt-Adresse) ein Hinweis, was gesendet wird: Seitentext (max. 12 000 Zeichen), Titel, URL, ggf. die Frage.
 - **Gesperrte Domains** (Einstellungen, eine pro Zeile, gilt für Subdomains): vorbelegt mit Banking, Gesundheit, Webmail. Dort keine KI, auch nicht lokal; ebenso nie auf Nicht-http(s)-Seiten.
@@ -167,7 +169,7 @@ crates/app             yul: eframe/egui-Shell
   app.rs               Shell: Einträge, Parken/Wiederherstellen, Live-Seiten, Overlays
   engine.rs            Eine Ansicht je Kennung: wry (Engine B / Platzhalter) oder Servo, IPC
   servo_host.rs        Engine A: Servo-Prozess starten, Befehle senden, Antworten übersetzen
-  stack.rs             Stapel-Ansicht, WebP-Dekodierung
+  stack.rs             Dashboard (Stapel-Ansicht, Zuletzt besucht), WebP-Dekodierung
   compiler_win.rs      WebView2-Anbindung des Compilers
   snapshot_win.rs      WebView2: Screenshot (WebP) + Seitenzustand
   cookies_win.rs       WebView2: Cookies lesen/setzen/löschen

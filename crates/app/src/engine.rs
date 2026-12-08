@@ -148,7 +148,13 @@ impl Parent {
         Ok(Self(w.window_handle()?.as_raw()))
     }
 
+    #[cfg(target_os = "macos")]
+    pub fn raw(&self) -> RawWindowHandle {
+        self.0
+    }
+
     /// Fenster-Handle (HWND) unter Windows – für Servo, das im eigenen Prozess läuft.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub fn hwnd(&self) -> Option<isize> {
         match self.0 {
             RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
@@ -199,6 +205,15 @@ impl Parent {
             use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
             // SAFETY: Das Hauptfenster lebt so lange wie die App.
             let _ = unsafe { SetFocus(Some(HWND(h as *mut _))) };
+        }
+        // Mac: winits Inhalts-View wieder zum Empfänger der Tastatur machen.
+        #[cfg(target_os = "macos")]
+        if let RawWindowHandle::AppKit(h) = self.0 {
+            // SAFETY: Yuls Inhalts-View lebt so lange wie die App; Aufruf auf dem Hauptthread.
+            let view: &objc2_app_kit::NSView = unsafe { h.ns_view.cast().as_ref() };
+            if let Some(w) = view.window() {
+                w.makeFirstResponder(Some(view));
+            }
         }
     }
 }
@@ -439,11 +454,20 @@ impl WebEngine {
     pub fn new_servo(
         id: ViewId,
         host: Rc<crate::servo_host::ServoHost>,
+        parent: &Parent,
         url: Option<&str>,
         visible: bool,
         shared: &Shared,
     ) -> Self {
-        let view = crate::servo_host::ServoView::new(id, host, url, visible, shared.repaint.clone());
+        let view = crate::servo_host::ServoView::new(
+            id,
+            host,
+            parent,
+            url,
+            visible,
+            shared.events.clone(),
+            shared.repaint.clone(),
+        );
         Self {
             id,
             kind: EngineKind::A,

@@ -1,12 +1,16 @@
-//! Dialoge, Auswahllisten, Dateiauswahl und Kontextmenü als native Windows-UI.
+//! Dialoge, Auswahllisten, Dateiauswahl und Kontextmenü.
 //!
 //! Servo fragt über `show_embedder_control` (bzw. `request_unload` für „Seite verlassen?“)
-//! und wartet auf die Antwort. Jeder Dialog läuft in einem eigenen Thread – Servos
-//! Event-Loop läuft weiter (malen, Netzwerk), und es gibt keine verschachtelten Aufrufe in
-//! winit. Das Ergebnis kommt als [`UserEvent::Control`] zurück auf den Hauptthread, wo die
-//! wartende Anfrage liegt.
+//! und wartet auf die Antwort.
 //!
-//! Yul selbst kann diese UI nicht zeichnen: das Servo-Kindfenster liegt über der Shell.
+//! Windows: native Windows-UI hier im Prozess. Jeder Dialog läuft in einem eigenen Thread –
+//! Servos Event-Loop läuft weiter (malen, Netzwerk), und es gibt keine verschachtelten
+//! Aufrufe in winit. Das Ergebnis kommt als [`UserEvent::Control`] zurück auf den
+//! Hauptthread, wo die wartende Anfrage liegt. (Yul könnte diese UI nicht zeichnen: das
+//! Servo-Kindfenster liegt über der Shell.)
+//!
+//! macOS: Dieser Prozess hat kein sichtbares Fenster. Yul zeigt Dialoge und Menüs nativ an
+//! (Ereignis `control`) und schickt die Antwort als Befehl `answer` zurück.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -31,6 +35,44 @@ pub enum Answer {
     Index(usize),
 }
 
+impl Answer {
+    /// Antwort von Yul (Befehl `answer`, macOS).
+    #[cfg_attr(windows, allow(dead_code))]
+    pub fn from_json(v: &serde_json::Value) -> Self {
+        if let Some(i) = v["index"].as_u64() {
+            return Answer::Index(i as usize);
+        }
+        if let Some(paths) = v["paths"].as_array() {
+            let paths: Vec<PathBuf> = paths.iter().filter_map(|p| p.as_str()).map(PathBuf::from).collect();
+            return if paths.is_empty() { Answer::Cancel } else { Answer::Paths(paths) };
+        }
+        if let Some(t) = v["text"].as_str() {
+            return Answer::Text(t.to_owned());
+        }
+        if v["ok"].as_bool() == Some(true) { Answer::Ok } else { Answer::Cancel }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum Kind {
+    Alert,
+    Confirm,
+}
+
+pub enum Item {
+    Entry { label: String, enabled: bool, checked: bool, index: usize },
+    Header(String),
+    Separator,
+}
+
+/// Was angezeigt werden soll. Menüs: Lage `(x, y)` in physischen Pixeln relativ zur Ansicht.
+enum Request {
+    Message { title: String, text: String, kind: Kind },
+    Prompt { title: String, text: String, value: String },
+    Files { filters: Vec<String>, multi: bool, dir: bool },
+    Menu { at: (i32, i32), items: Vec<Item> },
+}
+
 enum Pending {
     Dialog(SimpleDialog),
     Files(servo::FilePicker),
@@ -51,6 +93,7 @@ impl Pending {
     }
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 pub struct Controls {
     proxy: EventLoopProxy<UserEvent>,
     pending: RefCell<HashMap<u64, Pending>>,
@@ -71,7 +114,70 @@ impl Controls {
         self.answer(token, answer);
     }
 
+    /// Merkt sich die Anfrage und zeigt sie an: unter Windows im Dialog-Thread, auf dem Mac
+    /// über Yul. `owner`: Kindfenster der Ansicht (Windows), `view`: Yuls Kennung der Ansicht.
+    #[cfg(target_os = "macos")]
+    fn ask(&self, _owner: isize, view: u64, pending: Pending, req: Request) {
+        let token = self.next.replace(self.next.get() + 1);
+        self.pending.borrow_mut().insert(token, pending);
+        let mut msg = match req {
+            Request::Message { title, text, kind } => {
+                let kind = match kind {
+                    Kind::Alert => "alert",
+                    Kind::Confirm => "confirm",
+                };
+                serde_json::json!({"kind": kind, "title": title, "text": text})
+            },
+            Request::Prompt { title, text, value } => {
+                serde_json::json!({"kind": "prompt", "title": title, "text": text, "value": value})
+            },
+            Request::Files { filters, multi, dir } => {
+                serde_json::json!({"kind": "files", "filters": filters, "multi": multi, "dir": dir})
+            },
+            Request::Menu { at, items } => {
+                let items: Vec<serde_json::Value> = items
+                    .into_iter()
+                    .map(|i| match i {
+                        Item::Entry { label, enabled, checked, index } => serde_json::json!({
+                            "label": label, "enabled": enabled, "checked": checked, "index": index,
+                        }),
+                        Item::Header(h) => serde_json::json!({"header": h}),
+                        Item::Separator => serde_json::json!({"sep": true}),
+                    })
+                    .collect();
+                serde_json::json!({"kind": "menu", "x": at.0, "y": at.1, "items": items})
+            },
+        };
+        msg["t"] = "control".into();
+        msg["id"] = view.into();
+        msg["token"] = token.into();
+        crate::emit(msg);
+    }
+
+    #[cfg(windows)]
+    fn ask(&self, owner: isize, _view: u64, pending: Pending, req: Request) {
+        if let Request::Files { filters, multi, dir } = &req
+            && self.brokered
+        {
+            let token = self.next.replace(self.next.get() + 1);
+            self.pending.borrow_mut().insert(token, pending);
+            crate::emit(serde_json::json!({
+                "t": "pick_files", "token": token, "filters": filters, "multi": multi, "dir": dir,
+            }));
+            return;
+        }
+        self.spawn(pending, move || match req {
+            Request::Message { title, text, kind } => ui::message(owner, &title, &text, kind),
+            Request::Prompt { title, text, value } => {
+                ui::prompt(owner, &title, &text, &value).map_or(Answer::Cancel, Answer::Text)
+            },
+            Request::Files { filters, multi, dir } => ui::files(owner, &filters, multi, dir),
+            Request::Menu { at, items } => ui::menu(owner, ui::to_screen(owner, at.0, at.1), &items),
+        });
+    }
+
     /// Merkt sich die Anfrage und startet den Dialog-Thread.
+    #[cfg(windows)]
     fn spawn(&self, pending: Pending, ui: impl FnOnce() -> Answer + Send + 'static) {
         let token = self.next.replace(self.next.get() + 1);
         self.pending.borrow_mut().insert(token, pending);
@@ -86,22 +192,24 @@ impl Controls {
         }
     }
 
-    /// `owner`: Kindfenster der Ansicht, `site`: Host der Seite (für den Dialogtitel).
-    pub fn show(&self, owner: isize, site: &str, control: EmbedderControl) {
+    /// `owner`: Kindfenster der Ansicht (Windows), `view`: Yuls Kennung der Ansicht,
+    /// `site`: Host der Seite (für den Dialogtitel).
+    pub fn show(&self, owner: isize, view: u64, site: &str, control: EmbedderControl) {
         match control {
             EmbedderControl::SimpleDialog(d) => {
                 let title = format!("{site} meldet");
-                let (kind, msg, value) = match &d {
-                    SimpleDialog::Alert(a) => (ui::Kind::Alert, a.message().to_owned(), None),
-                    SimpleDialog::Confirm(c) => (ui::Kind::Confirm, c.message().to_owned(), None),
-                    SimpleDialog::Prompt(p) => {
-                        (ui::Kind::Prompt, p.message().to_owned(), Some(p.current_value().to_owned()))
+                let req = match &d {
+                    SimpleDialog::Alert(a) => Request::Message { title, text: a.message().to_owned(), kind: Kind::Alert },
+                    SimpleDialog::Confirm(c) => {
+                        Request::Message { title, text: c.message().to_owned(), kind: Kind::Confirm }
+                    },
+                    SimpleDialog::Prompt(p) => Request::Prompt {
+                        title,
+                        text: p.message().to_owned(),
+                        value: p.current_value().to_owned(),
                     },
                 };
-                self.spawn(Pending::Dialog(d), move || match value {
-                    Some(v) => ui::prompt(owner, &title, &msg, &v).map_or(Answer::Cancel, Answer::Text),
-                    None => ui::message(owner, &title, &msg, kind),
-                });
+                self.ask(owner, view, Pending::Dialog(d), req);
             },
             EmbedderControl::FilePicker(f) => {
                 let filters: Vec<String> = f
@@ -111,23 +219,15 @@ impl Controls {
                     .filter(|p| !p.is_empty() && !p.contains('/'))
                     .collect();
                 let (multi, dir) = (f.allow_select_multiple(), f.select_directory());
-                if self.brokered {
-                    let token = self.next.replace(self.next.get() + 1);
-                    self.pending.borrow_mut().insert(token, Pending::Files(f));
-                    crate::emit(serde_json::json!({
-                        "t": "pick_files", "token": token, "filters": filters, "multi": multi, "dir": dir,
-                    }));
-                    return;
-                }
-                self.spawn(Pending::Files(f), move || ui::files(owner, &filters, multi, dir));
+                self.ask(owner, view, Pending::Files(f), Request::Files { filters, multi, dir });
             },
             EmbedderControl::SelectElement(s) => {
                 let mut items = Vec::new();
                 let mut ids = Vec::new();
                 let selected = s.selected_options();
-                let mut option = |o: &servo::SelectElementOption, indent: bool, items: &mut Vec<ui::Item>| {
+                let mut option = |o: &servo::SelectElementOption, indent: bool, items: &mut Vec<Item>| {
                     let label = if indent { format!("    {}", o.label) } else { o.label.clone() };
-                    items.push(ui::Item::Entry {
+                    items.push(Item::Entry {
                         label,
                         enabled: !o.is_disabled,
                         checked: selected.contains(&o.id),
@@ -139,7 +239,7 @@ impl Controls {
                     match entry {
                         SelectElementOptionOrOptgroup::Option(o) => option(o, false, &mut items),
                         SelectElementOptionOrOptgroup::Optgroup { label, options } => {
-                            items.push(ui::Item::Header(label.clone()));
+                            items.push(Item::Header(label.clone()));
                             for o in options {
                                 option(o, true, &mut items);
                             }
@@ -147,8 +247,8 @@ impl Controls {
                     }
                 }
                 let r = s.position();
-                let at = ui::to_screen(owner, r.min.x, r.max.y);
-                self.spawn(Pending::Select(s, ids), move || ui::menu(owner, at, &items));
+                let at = (r.min.x, r.max.y);
+                self.ask(owner, view, Pending::Select(s, ids), Request::Menu { at, items });
             },
             EmbedderControl::ContextMenu(m) => {
                 let mut items = Vec::new();
@@ -156,7 +256,7 @@ impl Controls {
                 for item in m.items() {
                     match item {
                         ContextMenuItem::Item { label, action, enabled } => {
-                            items.push(ui::Item::Entry {
+                            items.push(Item::Entry {
                                 label: menu_label(*action).map_or_else(|| label.clone(), str::to_owned),
                                 enabled: *enabled,
                                 checked: false,
@@ -164,7 +264,7 @@ impl Controls {
                             });
                             actions.push(*action);
                         },
-                        ContextMenuItem::Separator => items.push(ui::Item::Separator),
+                        ContextMenuItem::Separator => items.push(Item::Separator),
                     }
                 }
                 if actions.is_empty() {
@@ -172,8 +272,8 @@ impl Controls {
                     return;
                 }
                 let r = m.position();
-                let at = ui::to_screen(owner, r.min.x, r.min.y);
-                self.spawn(Pending::Menu(m, actions), move || ui::menu(owner, at, &items));
+                let at = (r.min.x, r.min.y);
+                self.ask(owner, view, Pending::Menu(m, actions), Request::Menu { at, items });
             },
             // Ohne eigenen Farbwähler bleibt die Farbe, wie sie ist.
             EmbedderControl::ColorPicker(c) => c.submit(),
@@ -183,17 +283,15 @@ impl Controls {
     }
 
     /// „Diese Seite verlassen?“ (`beforeunload` mit Eingaben).
-    pub fn unload(&self, owner: isize, site: &str, request: AllowOrDenyRequest) {
-        let title = format!("{site} meldet");
-        self.spawn(Pending::Unload(request), move || {
-            ui::message(
-                owner,
-                &title,
-                "Diese Seite fragt, ob du sie wirklich verlassen möchtest.\n\
-                 Eingegebene Daten werden möglicherweise nicht gespeichert.",
-                ui::Kind::Confirm,
-            )
-        });
+    pub fn unload(&self, owner: isize, view: u64, site: &str, request: AllowOrDenyRequest) {
+        let req = Request::Message {
+            title: format!("{site} meldet"),
+            text: "Diese Seite fragt, ob du sie wirklich verlassen möchtest.\n\
+                   Eingegebene Daten werden möglicherweise nicht gespeichert."
+                .to_owned(),
+            kind: Kind::Confirm,
+        };
+        self.ask(owner, view, Pending::Unload(request), req);
     }
 
     /// Servo zieht die Anfrage zurück (z. B. Seite navigiert weg). Ein offener Dialog bleibt
@@ -256,6 +354,7 @@ fn menu_label(a: ContextMenuAction) -> Option<&'static str> {
 }
 
 /// Die eigentliche Windows-UI. Alles hier läuft im Dialog-Thread.
+#[cfg(windows)]
 mod ui {
     use std::cell::RefCell;
     use std::num::NonZeroIsize;
@@ -273,20 +372,7 @@ mod ui {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetFocus;
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-    use super::Answer;
-
-    #[derive(Clone, Copy)]
-    pub enum Kind {
-        Alert,
-        Confirm,
-        Prompt,
-    }
-
-    pub enum Item {
-        Entry { label: String, enabled: bool, checked: bool, index: usize },
-        Header(String),
-        Separator,
-    }
+    use super::{Answer, Item, Kind};
 
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(Some(0)).collect()
@@ -311,7 +397,7 @@ mod ui {
     pub fn message(owner: isize, title: &str, text: &str, kind: Kind) -> Answer {
         let flags = match kind {
             Kind::Alert => MB_OK | MB_ICONINFORMATION,
-            Kind::Confirm | Kind::Prompt => MB_OKCANCEL | MB_ICONQUESTION,
+            Kind::Confirm => MB_OKCANCEL | MB_ICONQUESTION,
         };
         let (title, text) = (wide(title), wide(text));
         // SAFETY: Zeiger auf nullterminierte UTF-16-Puffer, die bis zum Ende leben.

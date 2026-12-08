@@ -53,8 +53,6 @@ servo = { workspace = true, default-features = false, features = [
     "harfrust",
     "multiprocess",
     "js_jit",
-    "media-gstreamer",
-    "no-wgl",
 ] }
 # Servo läuft hier in einem einzigen Prozess. Kanäle ohne Betriebssystem-Pipes: Im
 # AppContainer darf Servo keine Named Pipes anlegen („Zugriff verweigert“), und Anfragen mit
@@ -63,4 +61,19 @@ servo = { workspace = true, default-features = false, features = [
 ipc-channel = { workspace = true, features = ["force-inprocess"] }
 # Dialoge (Datei öffnen) wie in servoshell.
 rfd = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+# Unter Windows wie servoshell: Medien über GStreamer, OpenGL über ANGLE statt WGL.
+servo = { workspace = true, default-features = false, features = ["media-gstreamer", "no-wgl"] }
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_Console", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Threading"] }
+
+# macOS: Servo zeichnet in IOSurfaces, die ein CAContext an Yul weiterreicht (src/mac.rs).
+# Vorerst ohne GStreamer (keine Videos/Audio in Engine A auf dem Mac).
+[target.'cfg(target_os = "macos")'.dependencies]
+gleam = { workspace = true }
+glow = { workspace = true }
+surfman = { workspace = true }
+objc2 = { workspace = true }
+objc2-foundation = { workspace = true, features = ["std", "NSDictionary", "NSString"] }
+objc2-core-foundation = { workspace = true }
+objc2-quartz-core = "0.3.2"

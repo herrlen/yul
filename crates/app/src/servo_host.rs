@@ -36,7 +36,7 @@ pub fn find_exe() -> Option<PathBuf> {
     {
         return Some(p);
     }
-    let p = std::env::current_exe().ok()?.parent()?.join("servo").join("yul-servo.exe");
+    let p = std::env::current_exe().ok()?.parent()?.join("servo").join(if cfg!(windows) { "yul-servo.exe" } else { "yul-servo" });
     p.is_file().then_some(p)
 }
 
@@ -79,7 +79,7 @@ impl Proc {
 
 type Started = (Proc, Box<dyn Write + Send>, Box<dyn Read + Send>);
 /// Befehlskanal zu Servo – auch der Lese-Thread schreibt (Antworten auf `pick_files`).
-type Stdin = Arc<Mutex<Box<dyn Write + Send>>>;
+pub(crate) type Stdin = Arc<Mutex<Box<dyn Write + Send>>>;
 
 pub struct ServoHost {
     child: RefCell<Proc>,
@@ -110,14 +110,11 @@ impl ServoHost {
     ) -> Result<Rc<Self>> {
         let filters = &data_dir.join("filters");
         let shaders = &data_dir.join("servo-shaders");
-        let mut args: Vec<OsString> = vec![
-            "--parent".into(),
-            parent.to_string().into(),
-            "--profile".into(),
-            profile.into(),
-            "--shader-cache".into(),
-            shaders.into(),
-        ];
+        let mut args: Vec<OsString> = vec!["--profile".into(), profile.into(), "--shader-cache".into(), shaders.into()];
+        // Mac: kein Elternfenster – die Ansichten hängt Yul selbst ein (`servo_mac`).
+        if parent != 0 {
+            args.extend(["--parent".into(), parent.to_string().into()]);
+        }
         // Nur zur Fehlersuche: Servo mit vollen Benutzerrechten.
         let no_sandbox = std::env::var_os("YUL_SERVO_NO_SANDBOX").is_some();
         if no_sandbox {
@@ -185,10 +182,10 @@ impl ServoHost {
             _ => None,
         };
 
-        let (a, j) = (alive.clone(), jobs.clone());
+        let (a, j, s) = (alive.clone(), jobs.clone(), stdin.clone());
         std::thread::Builder::new()
             .name("yul-servo-out".into())
-            .spawn(move || read_events(BufReader::new(stdout), &events, &repaint, &j, &a, broker))
+            .spawn(move || read_events(BufReader::new(stdout), &events, &repaint, &j, &a, broker, &s))
             .context("Lese-Thread")?;
 
         let host = Rc::new(Self {
@@ -244,6 +241,12 @@ impl ServoHost {
         self.alive.load(Ordering::Relaxed)
     }
 
+    /// Befehlskanal (Mac: die Ansichten schicken Eingaben direkt).
+    #[cfg(target_os = "macos")]
+    pub(crate) fn stdin(&self) -> Stdin {
+        self.stdin.clone()
+    }
+
     fn send(&self, v: &Value) {
         self.send_raw(&v.to_string());
     }
@@ -276,7 +279,7 @@ impl Drop for ServoHost {
     }
 }
 
-fn write_line(stdin: &Stdin, line: &str) -> bool {
+pub(crate) fn write_line(stdin: &Stdin, line: &str) -> bool {
     let Ok(mut stdin) = stdin.lock() else { return false };
     writeln!(stdin, "{line}").and_then(|()| stdin.flush()).is_ok()
 }
@@ -356,12 +359,40 @@ pub struct ServoView {
     id: ViewId,
     host: Rc<ServoHost>,
     repaint: egui::Context,
+    /// Mac: Yuls NSView, die Servos Ebene zeigt und Eingaben weiterreicht.
+    #[cfg(target_os = "macos")]
+    mac: Option<crate::servo_mac::MacView>,
 }
 
 impl ServoView {
-    pub fn new(id: ViewId, host: Rc<ServoHost>, url: Option<&str>, visible: bool, repaint: egui::Context) -> Self {
-        host.send(&json!({"t": "create", "id": id, "url": url, "visible": visible}));
-        Self { id, host, repaint }
+    #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+    pub fn new(
+        id: ViewId,
+        host: Rc<ServoHost>,
+        parent: &crate::engine::Parent,
+        url: Option<&str>,
+        visible: bool,
+        events: Events,
+        repaint: egui::Context,
+    ) -> Self {
+        #[cfg(target_os = "macos")]
+        {
+            let mac = crate::servo_mac::MacView::new(parent, id, host.stdin(), events, repaint.clone());
+            if mac.is_none() {
+                log::error!("Servo-Ansicht {id}: keine NSView – bleibt unsichtbar");
+            }
+            let scale = mac.as_ref().map_or(2.0, |m| m.scale());
+            if let Some(m) = &mac {
+                m.set_visible(visible);
+            }
+            host.send(&json!({"t": "create", "id": id, "url": url, "visible": visible, "scale": scale}));
+            Self { id, host, repaint, mac }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            host.send(&json!({"t": "create", "id": id, "url": url, "visible": visible}));
+            Self { id, host, repaint }
+        }
     }
 
     fn cmd(&self, t: &str, mut extra: Value) {
@@ -391,10 +422,18 @@ impl ServoView {
     }
 
     pub fn set_visible(&self, v: bool) {
+        #[cfg(target_os = "macos")]
+        if let Some(m) = &self.mac {
+            m.set_visible(v);
+        }
         self.cmd("visible", json!({"v": v}));
     }
 
     pub fn focus(&self) {
+        #[cfg(target_os = "macos")]
+        if let Some(m) = &self.mac {
+            m.focus();
+        }
         self.cmd("focus", json!({}));
     }
 
@@ -405,9 +444,14 @@ impl ServoView {
     /// Lage in logischen Pixeln – Servo bekommt physische.
     pub fn set_bounds(&self, x: f32, y: f32, w: f32, h: f32) {
         let s = self.repaint.pixels_per_point();
+        #[cfg(target_os = "macos")]
+        if let Some(m) = &self.mac {
+            m.set_bounds(x, y, w, h);
+        }
         self.cmd("bounds", json!({
             "x": (x * s).round(), "y": (y * s).round(),
             "w": (w.max(1.0) * s).round(), "h": (h.max(1.0) * s).round(),
+            "scale": s,
         }));
     }
 
@@ -603,6 +647,7 @@ fn read_events(
     jobs: &Jobs,
     alive: &AtomicBool,
     broker: Option<Broker>,
+    #[cfg_attr(not(target_os = "macos"), allow(unused_variables))] stdin: &Stdin,
 ) {
     let send = |id: ViewId, ev: EngineEvent| {
         let _ = events.send((id, ev));
@@ -663,6 +708,17 @@ fn read_events(
                 Some(b) => b.pick_files(&v),
                 None => log::warn!("Servo wollte die Dateiauswahl von Yul – ignoriert"),
             },
+            // Mac: Ebene der neuen Ansicht, Mauszeiger, Dialoge/Menüs – zeigt Yul an.
+            #[cfg(target_os = "macos")]
+            "created" => {
+                if let Some(ctx) = v["ctx"].as_u64().and_then(|c| u32::try_from(c).ok()) {
+                    crate::servo_mac::attach(id, ctx);
+                }
+            }
+            #[cfg(target_os = "macos")]
+            "cursor" => crate::servo_mac::cursor(id, text("cursor")),
+            #[cfg(target_os = "macos")]
+            "control" => crate::servo_mac::control(stdin.clone(), v.clone()),
             "popup_blocked" => log::info!("Pop-up ohne Klick blockiert (Servo) [{id}]"),
             // Tastenkürzel, vom Servo-Prozess im Fenster erkannt (nicht aus der Seite).
             "shortcut" => {

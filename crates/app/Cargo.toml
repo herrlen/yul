@@ -35,9 +35,13 @@ rfd = { version = "0.18", default-features = false }
 # Snapshot-Bilder über takeSnapshot → CGImage → WebP).
 objc2 = "0.6"
 block2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSError", "NSProcessInfo", "NSString"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "NSArray", "NSError", "NSGeometry", "NSProcessInfo", "NSString"] }
 objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-app-kit", "WKContentRuleList", "WKContentRuleListStore", "WKSnapshotConfiguration", "WKUserContentController", "WKUserScript", "WKWebView"] }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "objc2-core-graphics", "NSGraphicsContext", "NSImage", "NSImageRep"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "objc2-core-graphics", "objc2-quartz-core", "NSAlert", "NSApplication", "NSButton", "NSCell", "NSControl", "NSCursor", "NSEvent", "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep", "NSMenu", "NSMenuItem", "NSPanel", "NSResponder", "NSText", "NSTextField", "NSTrackingArea", "NSUserInterfaceItemIdentification", "NSView", "NSWindow"] }
+# Servo-Ansichten (Engine A): Servos Ebene per CALayerHost, Dialoge über die Haupt-Queue.
+objc2-quartz-core = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "CALayer"] }
+dispatch2 = "0.3"
+rfd = { version = "0.18", default-features = false }
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGBitmapContext", "CGColorSpace", "CGContext", "CGImage"] }
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes"] }
 # API-Key im Schlüsselbund.

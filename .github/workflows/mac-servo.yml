@@ -1,0 +1,160 @@
+# Yul für den Mac MIT Servo (Engine A), gebaut auf dem eigenen Mac des Nutzers
+# (selbst gehosteter Runner mit Label „yul-mac“). Auf GitHubs Mac-Rechnern wäre jeder
+# Servo-Build zu teuer (Mac-Minuten zählen 10-fach, ein Servo-Build dauert Stunden).
+#
+# Ergebnis: Vorabversion „mac-servo-test“ mit Yul-macOS-Servo.dmg (Universal-App,
+# Servo unter Yul.app/Contents/MacOS/servo/yul-servo).
+#
+# Servo-Checkout und Build-Ordner liegen dauerhaft unter ~/yul-build (Folge-Builds sind
+# inkrementell). Der Servo-Stand ist hier festgelegt (SERVO_REV) – derselbe wie unter
+# Windows (siehe ROADMAP „Servo regelmäßig neu bauen“).
+#
+# Einrichtung des Runners: siehe docs/mac-runner.md.
+name: mac-servo
+
+on:
+  workflow_dispatch:
+    inputs:
+      intel:
+        description: "Auch für Intel-Macs bauen (dauert doppelt so lange)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: mac-servo
+  cancel-in-progress: false
+
+env:
+  SERVO_REV: 119506632de98de91cf9960cb9c8dc14f94785df
+  MACOSX_DEPLOYMENT_TARGET: "11.0"
+
+jobs:
+  build:
+    runs-on: [self-hosted, macOS, yul-mac]
+    timeout-minutes: 720
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Sonst löscht jeder Lauf Yuls target-Ordner (Folge-Builds wären nicht inkrementell).
+          clean: false
+
+      - name: Werkzeuge
+        run: |
+          set -euo pipefail
+          command -v brew >/dev/null || { echo "::error::Homebrew fehlt – siehe docs/mac-runner.md"; exit 1; }
+          xcode-select -p >/dev/null || { echo "::error::Xcode-Befehlszeilenwerkzeuge fehlen (xcode-select --install)"; exit 1; }
+          if ! command -v rustup >/dev/null && [ ! -x "$HOME/.cargo/bin/rustup" ]; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          fi
+          if ! command -v uv >/dev/null && [ ! -x "$HOME/.local/bin/uv" ]; then
+            curl -LsSf https://astral.sh/uv/install.sh | sh
+          fi
+          command -v gh >/dev/null || brew install gh
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix)/bin" >> "$GITHUB_PATH"
+          df -h "$HOME" | tail -1
+
+      - name: Servo holen und vorbereiten
+        run: |
+          set -euo pipefail
+          S="$HOME/yul-build/servo"
+          mkdir -p "$HOME/yul-build"
+          if [ ! -d "$S/.git" ]; then
+            git clone --filter=blob:none https://github.com/servo/servo "$S"
+          fi
+          cd "$S"
+          if [ "$(git rev-parse HEAD)" != "$SERVO_REV" ]; then
+            git fetch --filter=blob:none origin
+            git checkout -f "$SERVO_REV"
+            git clean -fd -e target -e .venv -e ports/yul-host -e ports/yul-compiler
+          fi
+          # Yul-Teile als Mitglied des Servo-Workspaces (Kopie – Symlinks würden die Pfade in
+          # servo-host/src/resources.rs verbiegen). rsync behält Zeitstempel: cargo baut nur
+          # neu, was sich wirklich geändert hat.
+          rsync -a --delete --exclude patches --exclude build.ps1 "$GITHUB_WORKSPACE/servo-host/" ports/yul-host/
+          rsync -a --delete --exclude target "$GITHUB_WORKSPACE/crates/compiler/" ports/yul-compiler/
+          grep -q '"ports/yul-host"' Cargo.toml || sed -i '' 's|^members = \[|members = [\
+              "ports/yul-host",|' Cargo.toml
+          # Yuls Änderungen an Servo (wie servo-host/build.ps1): angewandte überspringen.
+          for p in "$GITHUB_WORKSPACE"/servo-host/patches/*.patch; do
+            if git apply --check --reverse "$p" 2>/dev/null; then continue; fi
+            git apply "$p" || { echo "::error::Patch $(basename "$p") passt nicht auf Servo $SERVO_REV"; exit 1; }
+            echo "Patch angewandt: $(basename "$p")"
+          done
+          # Homebrew-Pakete wie `mach bootstrap`, aber ohne GStreamer (dessen Installer
+          # bräuchte Administratorrechte; Yul baut Servo auf dem Mac ohne GStreamer).
+          brew bundle install --file python/servo/platform/Brewfile
+
+      - name: Servo bauen (Apple Silicon)
+        run: |
+          set -euo pipefail
+          cd "$HOME/yul-build/servo"
+          rm -f target/release/yul-servo
+          caffeinate -i ./mach build --release --manifest-path ports/yul-host/Cargo.toml > build-arm64.log 2>&1 \
+            || { grep -v '^ *Compiling ' build-arm64.log | tail -300; echo "::error::Servo-Build (arm64) fehlgeschlagen"; exit 1; }
+          grep -v '^ *Compiling ' build-arm64.log | tail -40
+          test -x target/release/yul-servo || { echo "::error::yul-servo (arm64) fehlt"; exit 1; }
+
+      - name: Servo bauen (Intel)
+        if: ${{ inputs.intel }}
+        run: |
+          set -euo pipefail
+          cd "$HOME/yul-build/servo"
+          rustup target add x86_64-apple-darwin
+          rm -f target/x86_64-apple-darwin/release/yul-servo
+          caffeinate -i ./mach build --release --target x86_64-apple-darwin --manifest-path ports/yul-host/Cargo.toml > build-x86_64.log 2>&1 \
+            || { grep -v '^ *Compiling ' build-x86_64.log | tail -300; echo "::error::Servo-Build (x86_64) fehlgeschlagen"; exit 1; }
+          grep -v '^ *Compiling ' build-x86_64.log | tail -40
+          test -x target/x86_64-apple-darwin/release/yul-servo || { echo "::error::yul-servo (x86_64) fehlt"; exit 1; }
+
+      - name: Yul bauen
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal
+          rustup target add --toolchain stable aarch64-apple-darwin x86_64-apple-darwin
+          cargo +stable test -p yul-core -p yul-compiler -p yul-update
+          caffeinate -i cargo +stable build -p yul --release --target aarch64-apple-darwin
+          if [ "${{ inputs.intel }}" = "true" ]; then
+            caffeinate -i cargo +stable build -p yul --release --target x86_64-apple-darwin
+          fi
+
+      - name: Yul.app packen
+        run: |
+          set -euo pipefail
+          S="$HOME/yul-build/servo"
+          VERSION=$(sed -n 's/^version *= *"\(.*\)"/\1/p' Cargo.toml | head -1)
+          rm -rf dist && mkdir -p dist
+          APP=dist/Yul.app
+          mkdir -p "$APP/Contents/MacOS/servo" "$APP/Contents/Resources"
+          if [ "${{ inputs.intel }}" = "true" ]; then
+            lipo -create -output "$APP/Contents/MacOS/yul" \
+              target/aarch64-apple-darwin/release/yul target/x86_64-apple-darwin/release/yul
+            lipo -create -output "$APP/Contents/MacOS/servo/yul-servo" \
+              "$S/target/release/yul-servo" "$S/target/x86_64-apple-darwin/release/yul-servo"
+          else
+            cp target/aarch64-apple-darwin/release/yul "$APP/Contents/MacOS/yul"
+            cp "$S/target/release/yul-servo" "$APP/Contents/MacOS/servo/yul-servo"
+          fi
+          # Servo lädt nichts nach (Ressourcen sind eingebaut, kein GStreamer) – prüfen.
+          otool -L "$APP/Contents/MacOS/servo/yul-servo" | grep -v -e /usr/lib/ -e /System/Library/ -e ':$' \
+            && { echo "::error::yul-servo braucht Bibliotheken außerhalb des Systems"; exit 1; } || true
+          sed "s/@VERSION@/$VERSION/g" packaging/macos/Info.plist > "$APP/Contents/Info.plist"
+          # Ohne Apple-Entwicklerkonto: Ad-hoc-Signatur (Pflicht auf Apple Silicon).
+          codesign --force --sign - "$APP/Contents/MacOS/servo/yul-servo"
+          codesign --force --deep --sign - "$APP"
+          mkdir -p dist/dmg && cp -R "$APP" dist/dmg/ && ln -s /Applications dist/dmg/Programme
+          hdiutil create -volname "Yul (Servo-Test)" -srcfolder dist/dmg -ov -format UDZO dist/Yul-macOS-Servo.dmg
+          ls -lh dist/Yul-macOS-Servo.dmg "$APP/Contents/MacOS/servo/yul-servo"
+
+      - name: Veröffentlichen (mac-servo-test)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete mac-servo-test --yes --cleanup-tag || true
+          gh release create mac-servo-test dist/Yul-macOS-Servo.dmg --prerelease --target "$GITHUB_SHA" \
+            --title "Yul für Mac mit Servo (Testversion)" \
+            --notes "Testversion mit Engine A (Servo). Yul-macOS-Servo.dmg öffnen, Yul in „Programme“ ziehen (ersetzt die installierte Version), beim ersten Start Rechtsklick → Öffnen. Stand: $GITHUB_SHA"

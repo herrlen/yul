@@ -18,6 +18,8 @@ mod keys;
 mod private;
 mod servo_host;
 #[cfg(target_os = "macos")]
+mod servo_mac;
+#[cfg(target_os = "macos")]
 mod snapshot_mac;
 #[cfg(windows)]
 mod snapshot_win;

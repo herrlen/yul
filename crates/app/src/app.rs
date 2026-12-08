@@ -526,7 +526,7 @@ impl Yul {
         if kind == EngineKind::A && !self.stand_in {
             let host = self.servo_host(parent)?;
             let id = self.next_view;
-            let engine = WebEngine::new_servo(id, host, url, visible, &shared);
+            let engine = WebEngine::new_servo(id, host, &parent, url, visible, &shared);
             return Ok(self.push_page(engine, url, route));
         }
         let context = match kind {
@@ -567,6 +567,13 @@ impl Yul {
             return Ok(h.clone());
         }
         let exe = self.servo_exe.clone().ok_or_else(|| anyhow::anyhow!("yul-servo.exe fehlt"))?;
+        // Mac: kein Elternfenster für den Servo-Prozess (0) – die Ansichten hängt Yul selbst ein.
+        #[cfg(target_os = "macos")]
+        let hwnd = {
+            let _ = parent;
+            0
+        };
+        #[cfg(not(target_os = "macos"))]
         let hwnd = parent.hwnd().ok_or_else(|| anyhow::anyhow!("kein Fenster-Handle"))?;
         // Dieselben Seiten-Skripte wie in WebView2, dazu das Consent-Ablehnen (dort über den
         // Compiler eingehängt).

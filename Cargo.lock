@@ -2931,6 +2931,7 @@ dependencies = [
  "objc2-core-foundation",
  "objc2-core-graphics",
  "objc2-foundation 0.3.2",
+ "objc2-quartz-core 0.3.2",
  "objc2-uniform-type-identifiers 0.3.2",
 ]
 
@@ -5874,6 +5875,7 @@ dependencies = [
  "base64 0.22.1",
  "block2 0.6.2",
  "directories",
+ "dispatch2",
  "eframe",
  "egui",
  "env_logger",
@@ -5884,6 +5886,7 @@ dependencies = [
  "objc2-core-foundation",
  "objc2-core-graphics",
  "objc2-foundation 0.3.2",
+ "objc2-quartz-core 0.3.2",
  "objc2-web-kit",
  "rfd",
  "security-framework",

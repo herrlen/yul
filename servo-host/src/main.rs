@@ -32,17 +32,29 @@
 //! Der Netzwerkfilter läuft hier im Prozess (gleicher Code wie in Yul, Crate
 //! `yul-compiler`): jede Anfrage einer Ansicht geht durch `load_web_resource`, ohne
 //! Umweg über Yul. Kosmetik und Consent laufen als Seiten-Skripte über IPC in Yul.
+//!
+//! macOS: keine Kindfenster (gibt es prozessübergreifend nicht). Jede Ansicht zeichnet in
+//! eine Core-Animation-Ebene, die Yul anzeigt (`created {id, ctx}`, siehe `mac.rs`).
+//! Eingaben kommen von Yul: `mouse {id, kind, button, x, y}`, `wheel {id, dx, dy, mode, x, y}`,
+//! `key {id, down, key, code, repeat, shift, ctrl, alt, meta, caps}`, `blur {id}`; `bounds`
+//! hat zusätzlich `scale`. Dialoge und Menüs zeigt Yul an: Ereignis `control {id, token,
+//! kind, …}`, Antwort `answer {token, ok | text | index | paths}`. Mauszeiger: `cursor`.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 // Aus servoshell übernommen (MPL-2.0), dort nicht öffentlich.
+#[cfg(windows)]
 #[allow(dead_code)]
 mod keyutils;
 
-// Dialoge, Auswahllisten, Dateiauswahl, Kontextmenü (native Windows-UI).
+// Dialoge, Auswahllisten, Dateiauswahl, Kontextmenü (Windows: native UI, Mac: über Yul).
 mod controls;
 // Niedrige Integritätsstufe für den ganzen Prozess.
+#[cfg(windows)]
 mod sandbox;
+// Zeichnen in eine Core-Animation-Ebene für Yul.
+#[cfg(target_os = "macos")]
+mod mac;
 // Deutsche Fehlerseiten statt Servos eingebauter.
 mod resources;
 
@@ -58,6 +70,7 @@ use base64::Engine as _;
 use content_security_policy::Destination;
 use euclid::{Point2D, Scale};
 use yul_compiler::{Compiler, FilterEngine, ListStore, ListsInfo, ResourceType, SessionStats, ViewId};
+#[cfg(windows)]
 use raw_window_handle::{RawWindowHandle, Win32WindowHandle};
 use serde_json::{Value, json};
 use servo::{
@@ -68,16 +81,24 @@ use servo::{
     MouseButtonEvent, MouseLeftViewportEvent, MouseMoveEvent, Opts, Preferences, RenderingContext,
     Servo, ServoBuilder, StorageType, UserContentManager, UserScript, WebResourceLoad,
     WebResourceResponse, WebView, WebViewBuilder, WebViewDelegate, WheelDelta, WheelEvent,
-    WheelMode, WindowRenderingContext,
+    WheelMode,
 };
+#[cfg(windows)]
+use servo::WindowRenderingContext;
 use url::Url;
 use winit::application::ApplicationHandler;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
-use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+#[cfg(windows)]
+use winit::event::{ElementState, MouseButton, MouseScrollDelta};
+use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
+#[cfg(windows)]
 use winit::keyboard::ModifiersState;
+#[cfg(windows)]
 use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
-use winit::window::{CursorIcon, Window, WindowId};
+#[cfg(windows)]
+use winit::window::CursorIcon;
+use winit::window::{Window, WindowId};
 
 /// Vorgeladene Seiten: URL ohne Fragment → Ansicht.
 type Pool = Rc<RefCell<HashMap<String, u64>>>;
@@ -98,6 +119,8 @@ const IPC_POLYFILL: &str = r#"
 "#;
 
 /// Yul-Tastenkürzel (Name wie in Yuls `Action::from_ipc`): Strg+Shift+D, Strg+L/K/E/J/,/T, F6.
+/// (Auf dem Mac erkennt Yul die Kürzel selbst, bevor es Tasten weiterreicht.)
+#[cfg(windows)]
 fn yul_shortcut(event: &winit::event::KeyEvent, m: ModifiersState) -> Option<&'static str> {
     use winit::keyboard::{Key, NamedKey};
     if m.alt_key() {
@@ -158,7 +181,12 @@ enum UserEvent {
     /// Filter-Engine aus Yuls Cache, im Hintergrund geladen.
     Filters(Box<FilterEngine>, ListsInfo),
     /// Antwort eines Dialogs (siehe `controls`).
+    #[cfg_attr(not(windows), allow(dead_code))]
     Control(u64, controls::Answer),
+    /// macOS: Servo hat ein neues Bild für diese Ansicht (es gibt kein Fenster, das
+    /// `RedrawRequested` schicken könnte).
+    #[cfg(target_os = "macos")]
+    Redraw(u64),
 }
 
 /// Servo meldet keine Antwortgrößen; geladene Drittanbieter-Skripte zählen deshalb mit
@@ -251,22 +279,30 @@ impl EventLoopWaker for Waker {
     }
 }
 
-/// Eine Yul-Ansicht: Kindfenster + Servo-WebView.
+/// Eine Yul-Ansicht: Kindfenster (Windows) bzw. Ebene (Mac) + Servo-WebView.
 struct View {
     id: u64,
+    #[cfg(windows)]
     window: Rc<Window>,
-    context: Rc<WindowRenderingContext>,
+    #[cfg(target_os = "macos")]
+    layer: Rc<mac::LayerContext>,
+    context: Rc<dyn RenderingContext>,
     webview: WebView,
     delegate: Rc<ViewDelegate>,
+    #[cfg(windows)]
     mouse: Cell<DevicePoint>,
+    #[cfg(windows)]
     modifiers: Cell<ModifiersState>,
     /// Hängt das Fenster schon in Yuls Fenster? Im AppContainer erst nach `reparented` –
     /// bis dahin wartet die Lage in `bounds`, sonst bezöge sie sich aufs Hilfsfenster.
+    #[cfg(windows)]
     attached: Cell<bool>,
+    #[cfg(windows)]
     bounds: Cell<Option<(PhysicalPosition<i32>, PhysicalSize<u32>)>>,
 }
 
 impl View {
+    #[cfg(windows)]
     fn apply_bounds(&self) {
         let Some((pos, size)) = self.bounds.get() else { return };
         self.window.set_outer_position(pos);
@@ -296,8 +332,12 @@ impl WebViewDelegate for PopupDelegate {
 
 struct ViewDelegate {
     id: u64,
+    #[cfg(windows)]
     window: Rc<Window>,
-    context: Rc<WindowRenderingContext>,
+    /// macOS: hierüber kommt `Redraw` in die Event-Loop.
+    #[cfg(target_os = "macos")]
+    proxy: EventLoopProxy<UserEvent>,
+    context: Rc<dyn RenderingContext>,
     /// Zuletzt gemeldeter Ladezustand, damit Yul jedes Ereignis nur einmal bekommt.
     loading: Cell<bool>,
     /// Erste Seite fertig? Vorher verschluckt Servo `load()` – solche Ziele warten hier.
@@ -316,6 +356,14 @@ struct ViewDelegate {
 const POPUP_AFTER_INPUT: std::time::Duration = std::time::Duration::from_secs(1);
 
 impl ViewDelegate {
+    /// Fenster-Handle für native Dialoge (Windows); auf dem Mac zeigt Yul sie an.
+    fn owner(&self) -> isize {
+        #[cfg(windows)]
+        return hwnd_of(&self.window);
+        #[cfg(not(windows))]
+        0
+    }
+
     fn load(&self, webview: &WebView, url: Url) {
         if self.ready.get() {
             webview.load(url);
@@ -350,7 +398,10 @@ impl WebViewDelegate for ViewDelegate {
     }
 
     fn notify_new_frame_ready(&self, _: WebView) {
+        #[cfg(windows)]
         self.window.request_redraw();
+        #[cfg(target_os = "macos")]
+        let _ = self.proxy.send_event(UserEvent::Redraw(self.id));
     }
 
     fn notify_load_status_changed(&self, webview: WebView, status: LoadStatus) {
@@ -388,6 +439,7 @@ impl WebViewDelegate for ViewDelegate {
     }
 
     fn notify_cursor_changed(&self, _: WebView, cursor: Cursor) {
+        #[cfg(windows)]
         match cursor_icon(cursor) {
             Some(icon) => {
                 self.window.set_cursor_visible(true);
@@ -395,6 +447,9 @@ impl WebViewDelegate for ViewDelegate {
             },
             None => self.window.set_cursor_visible(false),
         }
+        // Mac: Yul setzt den Zeiger über seiner Ansicht (Name wie Servos `Cursor`).
+        #[cfg(target_os = "macos")]
+        emit(json!({"t": "cursor", "id": self.id, "cursor": format!("{cursor:?}")}));
     }
 
     fn load_web_resource(&self, _: WebView, load: WebResourceLoad) {
@@ -402,7 +457,7 @@ impl WebViewDelegate for ViewDelegate {
     }
 
     fn show_embedder_control(&self, webview: WebView, control: EmbedderControl) {
-        self.controls.show(hwnd_of(&self.window), &Self::site(&webview), control);
+        self.controls.show(self.owner(), self.id, &Self::site(&webview), control);
     }
 
     fn hide_embedder_control(&self, _: WebView, id: EmbedderControlId) {
@@ -410,7 +465,7 @@ impl WebViewDelegate for ViewDelegate {
     }
 
     fn request_unload(&self, webview: WebView, request: AllowOrDenyRequest) {
-        self.controls.unload(hwnd_of(&self.window), &Self::site(&webview), request);
+        self.controls.unload(self.owner(), self.id, &Self::site(&webview), request);
     }
 
     /// Sprung zu einer vorgeladenen Seite: ablehnen, Yul blendet die fertige Ansicht ein.
@@ -578,6 +633,14 @@ impl ApplicationHandler<UserEvent> for App {
                 emit(json!({"t": "filters_loaded", "rules": info.total_rules(), "ms": info.load_ms}));
                 state.filter.comp.borrow_mut().set_engine(*engine, info);
             },
+            #[cfg(target_os = "macos")]
+            UserEvent::Redraw(id) => {
+                let view = state.views.borrow().get(&id).cloned();
+                if let Some(view) = view {
+                    view.webview.paint();
+                    view.context.present();
+                }
+            },
         }
     }
 
@@ -585,7 +648,10 @@ impl ApplicationHandler<UserEvent> for App {
         let Self::Running(state) = self else { return };
         state.servo.spin_event_loop();
         let Some(view) = state.view_of(window_id) else { return };
+        #[cfg(windows)]
         view.handle(event);
+        #[cfg(not(windows))]
+        let _ = (view, event);
     }
 }
 
@@ -612,6 +678,11 @@ impl State {
                 }
             },
             "compiler" => self.configure_filter(cmd),
+            // Antwort auf `control` (Dialog/Menü, das Yul angezeigt hat).
+            "answer" => {
+                let token = cmd["token"].as_u64().unwrap_or_default();
+                self.controls.answer(token, controls::Answer::from_json(cmd));
+            },
             "files" => {
                 let paths = cmd["paths"].as_array().into_iter().flatten().filter_map(Value::as_str);
                 let paths = paths.map(PathBuf::from).collect();
@@ -645,6 +716,7 @@ impl State {
         let id = view.id;
         let wv = &view.webview;
         match t {
+            #[cfg(windows)]
             "bounds" => {
                 let num = |k: &str| cmd[k].as_f64().unwrap_or(0.0);
                 let (w, h) = (num("w").max(1.0) as u32, num("h").max(1.0) as u32);
@@ -654,24 +726,46 @@ impl State {
                     view.apply_bounds();
                 }
             },
+            // Mac: Lage hält Yul (seine NSView); hier zählen Größe und Skalierung.
+            #[cfg(target_os = "macos")]
+            "bounds" => {
+                let num = |k: &str| cmd[k].as_f64().unwrap_or(0.0);
+                let size = PhysicalSize::new(num("w").max(1.0) as u32, num("h").max(1.0) as u32);
+                let scale = cmd["scale"].as_f64().filter(|s| *s > 0.0).unwrap_or(2.0);
+                if (wv.hidpi_scale_factor().get() as f64 - scale).abs() > 0.001 {
+                    wv.set_hidpi_scale_factor(Scale::new(scale as f32));
+                }
+                view.layer.set_scale(scale);
+                if view.layer.size() != size {
+                    wv.resize(size);
+                }
+            },
+            #[cfg(windows)]
             "reparented" => {
                 view.attached.set(true);
                 view.apply_bounds();
             },
             "visible" => {
                 let v = cmd["v"].as_bool().unwrap_or(true);
+                #[cfg(windows)]
                 view.window.set_visible(v);
+                #[cfg(target_os = "macos")]
+                view.layer.set_hidden(!v);
                 if v { wv.show() } else { wv.hide() }
             },
             "focus" => {
+                #[cfg(windows)]
                 view.window.focus_window();
                 wv.set_focused(true);
             },
             "close" => {
                 self.filter.comp.borrow_mut().drop_view(id as ViewId);
                 self.views.borrow_mut().remove(&id);
+                #[cfg(windows)]
                 self.by_window.borrow_mut().remove(&view.window.id());
             },
+            #[cfg(target_os = "macos")]
+            "mouse" | "wheel" | "key" | "blur" => view.input(t, cmd),
             "navigate" => {
                 if let Some(url) = cmd["url"].as_str().and_then(|u| Url::parse(u).ok()) {
                     view.delegate.load(wv, url);
@@ -782,6 +876,50 @@ impl State {
         }
     }
 
+    /// Mac: Ansicht ohne Fenster; Yul zeigt ihre Ebene (`ctx`) in seiner eigenen NSView an.
+    #[cfg(target_os = "macos")]
+    fn create(&self, _event_loop: &ActiveEventLoop, cmd: &Value) -> Result<(), String> {
+        let id = cmd["id"].as_u64().ok_or("id fehlt")?;
+        let visible = cmd["visible"].as_bool().unwrap_or(true);
+        let scale = cmd["scale"].as_f64().filter(|s| *s > 0.0).unwrap_or(2.0);
+        let layer = Rc::new(mac::LayerContext::new(PhysicalSize::new(16, 16), scale)?);
+        let _ = layer.make_current();
+        let context: Rc<dyn RenderingContext> = layer.clone();
+        let delegate = Rc::new(ViewDelegate {
+            id,
+            proxy: self.proxy.clone(),
+            context: context.clone(),
+            loading: Cell::new(false),
+            ready: Cell::new(false),
+            pending: RefCell::new(None),
+            filter: self.filter.clone(),
+            controls: self.controls.clone(),
+            media: Cell::new(false),
+            pool: self.pool.clone(),
+            last_input: Cell::new(None),
+        });
+        let url = cmd["url"]
+            .as_str()
+            .and_then(|u| Url::parse(u).ok())
+            .unwrap_or_else(|| Url::parse(BLANK_PAGE).expect("feste URL"));
+        let webview = WebViewBuilder::new(&self.servo, context.clone())
+            .url(url)
+            .hidpi_scale_factor(Scale::new(scale as f32))
+            .user_content_manager(self.content.clone())
+            .delegate(delegate.clone())
+            .build();
+        if !visible {
+            webview.hide();
+            layer.set_hidden(true);
+        }
+        let ctx = layer.context_id();
+        let view = Rc::new(View { id, layer, context, webview, delegate });
+        self.views.borrow_mut().insert(id, view);
+        emit(json!({"t": "created", "id": id, "ctx": ctx}));
+        Ok(())
+    }
+
+    #[cfg(windows)]
     fn create(&self, event_loop: &ActiveEventLoop, cmd: &Value) -> Result<(), String> {
         let id = cmd["id"].as_u64().ok_or("id fehlt")?;
         let visible = cmd["visible"].as_bool().unwrap_or(true);
@@ -808,7 +946,7 @@ impl State {
         }
         let display = event_loop.display_handle().map_err(|e| e.to_string())?;
         let handle = window.window_handle().map_err(|e| e.to_string())?;
-        let context = Rc::new(
+        let context: Rc<dyn RenderingContext> = Rc::new(
             WindowRenderingContext::new(display, handle, window.inner_size())
                 .map_err(|e| format!("Rendering-Kontext: {e:?}"))?,
         );
@@ -861,6 +999,64 @@ impl State {
     }
 }
 
+/// Mac: Eingaben aus Yuls NSView (Lage in physischen Pixeln relativ zur Ansicht).
+#[cfg(target_os = "macos")]
+impl View {
+    fn input(&self, t: &str, v: &Value) {
+        let wv = &self.webview;
+        let num = |k: &str| v[k].as_f64().unwrap_or(0.0);
+        let point = DevicePoint::new(num("x") as f32, num("y") as f32);
+        match t {
+            "mouse" => match v["kind"].as_str().unwrap_or_default() {
+                "move" => wv.notify_input_event(InputEvent::MouseMove(MouseMoveEvent::new(point.into()))),
+                "leave" => {
+                    wv.notify_input_event(InputEvent::MouseLeftViewport(MouseLeftViewportEvent::default()));
+                },
+                kind @ ("down" | "up") => {
+                    let action = if kind == "down" {
+                        self.delegate.last_input.set(Some(std::time::Instant::now()));
+                        wv.set_focused(true);
+                        MouseButtonAction::Down
+                    } else {
+                        MouseButtonAction::Up
+                    };
+                    let button = match v["button"].as_u64().unwrap_or(0) {
+                        0 => ServoMouseButton::Primary,
+                        1 => ServoMouseButton::Secondary,
+                        2 => ServoMouseButton::Auxiliary,
+                        3 => ServoMouseButton::Back,
+                        4 => ServoMouseButton::Forward,
+                        n => ServoMouseButton::Other(u16::try_from(n).unwrap_or(u16::MAX)),
+                    };
+                    wv.notify_input_event(InputEvent::MouseButton(MouseButtonEvent::new(action, button, point.into())));
+                },
+                _ => {},
+            },
+            "wheel" => {
+                let (mut x, mut y) = (num("dx"), num("dy"));
+                if v["mode"].as_str() == Some("line") {
+                    x *= LINE_WIDTH as f64;
+                    y *= LINE_HEIGHT as f64;
+                }
+                wv.notify_input_event(InputEvent::Wheel(WheelEvent::new(
+                    WheelDelta { x, y, z: 0.0, mode: WheelMode::DeltaPixel },
+                    point.into(),
+                    mac::modifiers(v),
+                )));
+            },
+            "key" => {
+                if v["down"].as_bool() != Some(false) {
+                    self.delegate.last_input.set(Some(std::time::Instant::now()));
+                }
+                wv.notify_input_event(InputEvent::Keyboard(mac::key_event(v)));
+            },
+            "blur" => wv.set_focused(false),
+            _ => {},
+        }
+    }
+}
+
+#[cfg(windows)]
 impl View {
     fn handle(&self, event: WindowEvent) {
         let wv = &self.webview;
@@ -946,6 +1142,7 @@ impl View {
 const BLANK_PAGE: &str = "data:text/html,<!doctype html><meta charset=utf-8><title>Yul</title>\
 <style>html{background:%231b1b1b;color-scheme:dark}</style>";
 
+#[cfg(windows)]
 fn hwnd_of(window: &Window) -> isize {
     match window.window_handle().map(|h| h.as_raw()) {
         Ok(RawWindowHandle::Win32(h)) => h.hwnd.get(),
@@ -1022,6 +1219,7 @@ fn cookie_from_json(v: &Value, expire: bool) -> Option<(Url, cookie::Cookie<'sta
     Some((url, b.build()))
 }
 
+#[cfg(windows)]
 fn cursor_icon(c: Cursor) -> Option<CursorIcon> {
     Some(match c {
         Cursor::None => return None,
@@ -1094,8 +1292,17 @@ fn main() {
         // SAFETY: Noch läuft kein weiterer Thread, der Umgebungsvariablen liest.
         unsafe { std::env::set_var("SERVO_SHADER_CACHE", dir) };
     }
+    // macOS: noch ohne Sandbox (Seatbelt-Profil steht aus).
+    #[cfg(not(windows))]
+    let contained = {
+        let _ = sandbox;
+        emit(json!({"t": "sandbox", "ok": false, "msg": "macOS: noch keine Sandbox"}));
+        false
+    };
     // Vor allem anderen: ab hier läuft fremder Code nur noch mit niedrigen Rechten.
+    #[cfg(windows)]
     let contained = sandbox && sandbox::in_appcontainer();
+    #[cfg(windows)]
     if contained {
         emit(json!({"t": "sandbox", "ok": true, "mode": "appcontainer"}));
     } else if sandbox {
@@ -1120,7 +1327,18 @@ fn main() {
         emit(json!({"t": "sandbox", "ok": false, "msg": "abgeschaltet (--no-sandbox)"}));
     }
 
+    #[cfg(windows)]
     let event_loop = EventLoop::<UserEvent>::with_user_event().build().expect("Event-Loop");
+    // Mac: kein Dock-Symbol, kein Menü – dieser Prozess zeigt nichts selbst an.
+    #[cfg(target_os = "macos")]
+    let event_loop = {
+        use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
+        EventLoop::<UserEvent>::with_user_event()
+            .with_activation_policy(ActivationPolicy::Prohibited)
+            .with_default_menu(false)
+            .build()
+            .expect("Event-Loop")
+    };
     let proxy = event_loop.create_proxy();
 
     // Befehle von Yul lesen; EOF heißt: Yul ist weg.

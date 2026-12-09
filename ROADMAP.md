@@ -25,7 +25,7 @@ Stand: 8. Dezember 2026. Die Phasen 1–6 aus `SPEC.md` sind umgesetzt; hier ste
 - [x] Menü zeigt die Versionsnummer (der Mac-Screenshot vom 8. 12. stammte von einer Version vor dem 4. 12. – ohne Menü, Zurück/Vor, „+“, Bilder im Stapel und Orange).
 - [x] **Absturz beim Start auf macOS 14.3 (Intel-MacBook Pro 2020, v0.1.30):** `fetchAllDataStoreIdentifiers` (Aufräumen alter Inkognito-Speicher) lief, bevor es eine Webansicht gab – WebKit 19617 war noch nicht initialisiert und schickte die Antwort an einen nicht vorhandenen Haupt-Loop (Nullzeiger in `WTF::RunLoop::dispatch`). Jetzt erst nach der ersten Webansicht (`private::mac::after_first_view`). Clippy Mac (arm64, x86_64) grün. Vom Nutzer mit v0.1.31 auf dem Mac mit macOS 14.3 bestätigt (9. 12. 2026).
 - [x] Vorabversion „mac-test“ im privaten Quell-Repo heißt jetzt „Zwischenstand Mac-Build (nicht zum Herunterladen)“ mit Links zu herrlen/yul-releases (Nutzer suchte dort vergeblich die Windows-Version). Titel und Text stehen in `mac.yml`.
-- [ ] Mac: aktuelle DMG installieren (der alte Stand hatte noch keinen Auto-Updater) und Leiste, Hinweise, Dashboard-Bilder, geteilte Ansicht, Privat-Fenster prüfen.
+- [x] Mac: aktuelle DMG installieren (der alte Stand hatte noch keinen Auto-Updater) und Leiste, Hinweise, Dashboard-Bilder, geteilte Ansicht, Privat-Fenster prüfen. Vom Nutzer mit v0.1.31 bestätigt (9. 12. 2026; Hinweise gibt es seit v0.1.28 nicht mehr, stattdessen Hilfe im Menü).
 
 ## Wünsche vom 9. Dezember 2026
 

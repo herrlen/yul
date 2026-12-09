@@ -19,6 +19,6 @@ pub mod settings;
 pub mod snapshot;
 pub mod store;
 
-pub use settings::{AiMode, Settings};
+pub use settings::{AiMode, Appearance, Settings};
 pub use snapshot::Snapshot;
 pub use store::{HistoryEntry, Store};

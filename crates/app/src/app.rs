@@ -318,6 +318,8 @@ pub struct Yul {
     tile_at: Option<crate::tile::Area>,
     /// Gehört zu den 4 Fenstern einer Aufteilung (Knopf zeigt dann „zurück zu einem“).
     tile_group: Option<crate::tile::Group>,
+    /// Zuletzt angewandte Ansicht (Einstellung, Systemfarbe) – bei Änderung neu einfärben.
+    applied_look: (yul_core::Appearance, bool),
 }
 
 impl Yul {
@@ -355,7 +357,9 @@ impl Yul {
         } else {
             (open_db(), data_dir.clone())
         };
-        theme::apply(&cc.egui_ctx);
+        let settings_appearance = settings.appearance;
+        theme::apply(&cc.egui_ctx, wants_light(settings_appearance, &cc.egui_ctx));
+        set_window_theme(&cc.egui_ctx, settings_appearance);
 
         let (events_tx, events_rx) = mpsc::channel();
 
@@ -515,6 +519,7 @@ impl Yul {
             restores: 0,
             tile_at,
             tile_group,
+            applied_look: (settings_appearance, theme::is_light()),
         }
     }
 
@@ -752,7 +757,7 @@ impl Yul {
         let result = Parent::of(frame)
             .map_err(|e| anyhow::anyhow!("Fenster-Handle: {e}"))
             .and_then(|parent| {
-                parent.dark_title_bar();
+                parent.title_bar(theme::is_light());
                 self.parent = Some(parent);
                 self.web_context = Some(Box::new(WebContext::new(Some(self.web_dir.join("webview")))));
                 // Mit Snapshot bleibt die WebView verdeckt, bis der Zustand zurückgeschrieben ist.
@@ -1873,7 +1878,7 @@ impl Yul {
             let stack = if stack_open {
                 theme::badge(" Dashboard ", theme::ACCENT)
             } else {
-                RichText::new(" Dashboard ").monospace().color(theme::TEXT)
+                RichText::new(" Dashboard ").monospace().color(theme::text())
             };
             let r = as_button(ui.add(egui::Label::new(stack).sense(egui::Sense::click())), "Dashboard");
             if r.clicked() {
@@ -1946,7 +1951,7 @@ impl Yul {
                 ui.add_sized(
                     [width, MENU_VERSION_HEIGHT],
                     egui::Label::new(
-                        RichText::new(format!("Yul {}", env!("CARGO_PKG_VERSION"))).size(11.0).color(theme::TEXT_WEAK),
+                        RichText::new(format!("Yul {}", env!("CARGO_PKG_VERSION"))).size(11.0).color(theme::text_weak()),
                     ),
                 );
             }));
@@ -2051,7 +2056,7 @@ impl Yul {
     /// Schild „A“/„B“ der sichtbaren Seite. Klick = Engine wechseln (wie Strg+E).
     fn engine_badge(&mut self, ui: &mut egui::Ui) -> bool {
         let (letter, color) = match self.active_page() {
-            None => ('B', theme::TEXT_WEAK),
+            None => ('B', theme::text_weak()),
             Some(p) => {
                 // Engine-Anzeige ist eine Information (Blau); Rückfall auf die andere Engine Orange.
                 let color = match &p.route {
@@ -2086,7 +2091,7 @@ impl Yul {
         let c = self.compiler.borrow();
         let p = c.page();
         let (text, color) = if !c.enabled {
-            ("aus".to_owned(), theme::TEXT_WEAK)
+            ("aus".to_owned(), theme::text_weak())
         } else if p.full_load {
             // Schutz für diese Seite abgeschaltet: Vorsicht.
             ("voll".to_owned(), theme::DANGER)
@@ -2399,6 +2404,27 @@ impl Yul {
             ui.add_space(12.0);
 
             egui::Grid::new("settings").num_columns(2).spacing([16.0, 10.0]).show(ui, |ui| {
+                {
+                    use yul_core::Appearance;
+                    ui.label("Ansicht");
+                    ui.vertical(|ui| {
+                        ui.horizontal(|ui| {
+                            ui.radio_value(&mut draft.appearance, Appearance::Light, "Hell");
+                            ui.radio_value(&mut draft.appearance, Appearance::Dark, "Dunkel");
+                            ui.radio_value(&mut draft.appearance, Appearance::System, "System");
+                        });
+                        let os = if cfg!(target_os = "macos") { "macOS" } else { "Windows" };
+                        ui.label(
+                            RichText::new(format!(
+                                "„System“ folgt der Einstellung von {os} (auch beim Umschalten). Die Vorschau gilt sofort, gespeichert wird mit „Speichern“."
+                            ))
+                            .small()
+                            .weak(),
+                        );
+                    });
+                    ui.end_row();
+                }
+
                 ui.label("Privat");
                 ui.vertical(|ui| {
                     ui.checkbox(&mut draft.private_mode, "Yul startet als privates Fenster")
@@ -2966,8 +2992,8 @@ impl Yul {
         let painter = ui.painter_at(rect);
         painter.image(r.texture.id(), img, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
         let badge = egui::Rect::from_min_size(rect.right_top() + egui::vec2(-96.0, 8.0), egui::vec2(88.0, 22.0));
-        painter.rect_filled(badge, 4.0, Color32::from_black_alpha(170));
-        painter.text(badge.center(), egui::Align2::CENTER_CENTER, "lädt …", egui::FontId::proportional(12.0), theme::TEXT);
+        painter.rect_filled(badge, 4.0, theme::surface().gamma_multiply(0.85));
+        painter.text(badge.center(), egui::Align2::CENTER_CENTER, "lädt …", egui::FontId::proportional(12.0), theme::text());
         if !r.shown {
             r.shown = true;
             if r.startup {
@@ -3069,6 +3095,35 @@ impl Yul {
         }
     }
 
+    /// Ansicht hell/dunkel/System: Einstellung (in den offenen Einstellungen schon der Entwurf,
+    /// als Vorschau) und Systemfarbe prüfen, bei Änderung Oberfläche und Titelleiste umfärben.
+    fn update_look(&mut self, ctx: &egui::Context) {
+        let pref = match &self.overlay {
+            Overlay::Settings(draft) => draft.appearance,
+            _ => self.settings.appearance,
+        };
+        let light = wants_light(pref, ctx);
+        if self.applied_look == (pref, light) {
+            return;
+        }
+        log::info!("Ansicht: {} ({})", pref.as_str(), if light { "hell" } else { "dunkel" });
+        if self.applied_look.0 != pref {
+            set_window_theme(ctx, pref);
+        }
+        self.applied_look = (pref, light);
+        theme::apply(ctx, light);
+        if let Some(p) = self.parent {
+            p.title_bar(light);
+        }
+        // Schon offene leere Seiten (dunkel bzw. hell erzeugt, siehe `engine.rs`) mit umfärben.
+        let (bg, scheme) = if light { ("#fff", "light") } else { ("#000", "dark") };
+        let js = format!("document.documentElement.style.background='{bg}';document.documentElement.style.colorScheme='{scheme}';");
+        for p in self.pages.iter().filter(|p| p.url.is_empty()) {
+            p.engine.eval(&js);
+        }
+        ctx.request_repaint();
+    }
+
     /// Inkognito: alle Ansichten schließen, dann die Website-Daten dieser Sitzung löschen.
     /// Die Datenbank liegt nur im Arbeitsspeicher und verschwindet mit dem Prozess.
     fn end_private_session(&mut self) {
@@ -3101,11 +3156,12 @@ impl eframe::App for Yul {
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        let page_bg = theme::BG;
+        let page_bg = theme::bg();
         self.frames += 1;
         if self.frames == 2 {
             self.prepare_startup_reveal();
         }
+        self.update_look(&ctx);
         // Aus „4 Fenster“ gestartet: ins eigene Viertel rücken (statt ans Bildschirmmaß anpassen).
         if let Some(area) = self.tile_at.take() {
             match Parent::of(frame) {
@@ -3341,9 +3397,9 @@ fn icon_button(ui: &mut egui::Ui, icon: Icon, active: bool) -> egui::Response {
     let (fill, color) = if active {
         (theme::ACCENT, Color32::BLACK)
     } else if resp.hovered() {
-        (theme::ACCENT_DARK, Color32::WHITE)
+        (theme::accent_fill(), theme::on_accent_fill())
     } else {
-        (Color32::TRANSPARENT, theme::TEXT)
+        (Color32::TRANSPARENT, theme::text())
     };
     let shape = rect.shrink(0.5);
     ui.painter().rect_filled(shape, 4.0, fill);
@@ -3386,6 +3442,28 @@ fn icon_button(ui: &mut egui::Ui, icon: Icon, active: bool) -> egui::Response {
         }
     }
     resp
+}
+
+/// Soll die helle Palette gelten? „System“ folgt dem Betriebssystem (unbekannt = dunkel).
+fn wants_light(pref: yul_core::Appearance, ctx: &egui::Context) -> bool {
+    match pref {
+        yul_core::Appearance::Light => true,
+        yul_core::Appearance::Dark => false,
+        yul_core::Appearance::System => ctx.system_theme() == Some(egui::Theme::Light),
+    }
+}
+
+/// Mac: Fensterrahmen (Titelleiste) hell/dunkel wie die Einstellung. Unter Windows färbt
+/// [`Parent::title_bar`] die Titelleiste selbst; dort bliebe sonst `system_theme` am
+/// erzwungenen Wert hängen.
+fn set_window_theme(ctx: &egui::Context, pref: yul_core::Appearance) {
+    if cfg!(target_os = "macos") {
+        ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(match pref {
+            yul_core::Appearance::System => egui::SystemTheme::SystemDefault,
+            yul_core::Appearance::Light => egui::SystemTheme::Light,
+            yul_core::Appearance::Dark => egui::SystemTheme::Dark,
+        }));
+    }
 }
 
 /// Fenstermodus aus der Befehlszeile: `--private` / `--normal` (sonst die Einstellung).

@@ -34,8 +34,39 @@ impl AiMode {
     }
 }
 
+/// Farbschema der Oberfläche.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Appearance {
+    /// Wie das Betriebssystem eingestellt ist.
+    System,
+    Light,
+    /// Yuls Standard: schwarz mit Orange.
+    #[default]
+    Dark,
+}
+
+impl Appearance {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Appearance::System => "system",
+            Appearance::Light => "light",
+            Appearance::Dark => "dark",
+        }
+    }
+
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "system" => Appearance::System,
+            "light" => Appearance::Light,
+            _ => Appearance::Dark,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
+    /// Hell, dunkel oder wie das System.
+    pub appearance: Appearance,
     /// Inkognito: Verlauf, Stapel, Cookies und Website-Daten leben nur bis zum Beenden.
     /// Standard ist an; gilt ab dem nächsten Start.
     pub private_mode: bool,
@@ -75,6 +106,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            appearance: Appearance::Dark,
             private_mode: true,
             search_template: DEFAULT_SEARCH.to_owned(),
             homepage: String::new(),
@@ -96,6 +128,7 @@ impl Default for Settings {
     }
 }
 
+const K_APPEARANCE: &str = "appearance";
 const K_PRIVATE: &str = "private_mode";
 const K_SEARCH: &str = "search_template";
 const K_HOME: &str = "homepage";
@@ -124,6 +157,7 @@ impl Settings {
         let d = Self::default();
         let get = |k: &str| store.get_setting(k);
         Ok(Self {
+            appearance: get(K_APPEARANCE)?.map_or(d.appearance, |v| Appearance::parse(&v)),
             private_mode: get(K_PRIVATE)?.map_or(d.private_mode, |v| v == "1"),
             search_template: get(K_SEARCH)?
                 .filter(|s| !s.trim().is_empty())
@@ -153,6 +187,7 @@ impl Settings {
     /// Speichert alles außer `last_url` – die schreibt [`Self::save_last_url`] in den Speicher
     /// für Surf-Daten (im Inkognito-Modus nur im Arbeitsspeicher).
     pub fn save(&self, store: &Store) -> Result<()> {
+        store.set_setting(K_APPEARANCE, self.appearance.as_str())?;
         store.set_setting(K_PRIVATE, if self.private_mode { "1" } else { "0" })?;
         store.set_setting(K_SEARCH, &self.search_template)?;
         store.set_setting(K_HOME, &self.homepage)?;
@@ -205,6 +240,8 @@ mod tests {
         assert_eq!(s.start_url(), None);
         assert!(s.private_mode, "Inkognito ist Standard");
 
+        assert_eq!(s.appearance, Appearance::Dark, "dunkel ist Standard");
+        s.appearance = Appearance::System;
         s.private_mode = false;
         s.homepage = "https://example.com/".into();
         s.ai_mode = AiMode::Local;

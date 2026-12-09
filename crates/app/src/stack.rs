@@ -691,7 +691,7 @@ fn card(ui: &mut egui::Ui, snap: &Snapshot, thumb: Option<&TextureHandle>, state
     if state.side {
         let size = egui::vec2(70.0, 22.0);
         let r = egui::Rect::from_min_size(egui::pos2(img_rect.right() - size.x - 6.0, img_rect.top() + 6.0), size);
-        let button = egui::Button::new(RichText::new("daneben").size(12.0).color(theme::TEXT)).fill(theme::SURFACE);
+        let button = egui::Button::new(RichText::new("daneben").size(12.0).color(theme::text())).fill(theme::surface());
         // Eigener Kind-Bereich wie beim Text: belegt keinen Platz in der Kartenreihe.
         let child = &mut ui.new_child(
             egui::UiBuilder::new().max_rect(r).layout(egui::Layout::centered_and_justified(egui::Direction::TopDown)),

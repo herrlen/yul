@@ -166,12 +166,12 @@ impl Parent {
         }
     }
 
-    /// Dunkle Titelleiste passend zur Oberfläche. Ist Windows hell eingestellt, schaltet
-    /// winit das Fenster erst nach dem Anzeigen auf dunkel um; Windows zeichnet dabei nur
-    /// Text und Knöpfe neu (weiß), der Hintergrund bleibt hell, bis man ins Fenster klickt –
-    /// Minimieren/Schließen waren so unsichtbar. Deshalb Farben fest setzen und den Rahmen
-    /// neu zeichnen lassen.
-    pub fn dark_title_bar(&self) {
+    /// Titelleiste passend zur Oberfläche (hell oder dunkel). Ist Windows anders eingestellt,
+    /// zeichnet Windows nach einem Wechsel sonst nur Text und Knöpfe neu, der Hintergrund
+    /// bleibt, bis man ins Fenster klickt – Minimieren/Schließen waren so unsichtbar. Deshalb
+    /// Farben fest setzen und den Rahmen neu zeichnen lassen. Mac: siehe `set_window_theme`.
+    #[cfg_attr(not(windows), allow(unused_variables))]
+    pub fn title_bar(&self, light: bool) {
         #[cfg(windows)]
         if let Some(h) = self.hwnd() {
             use windows::Win32::Foundation::HWND;
@@ -187,12 +187,13 @@ impl Parent {
                 // SAFETY: Zeiger auf einen lokalen u32, Größe passt zum Attribut.
                 unsafe { DwmSetWindowAttribute(hwnd, attr, (&raw const v).cast(), 4) }
             };
-            let _ = set(DWMWA_USE_IMMERSIVE_DARK_MODE, 1);
-            // COLORREF = 0x00BBGGRR, Farben aus `theme`: schwarze Titelleiste, heller Text,
-            // orangener Fensterrahmen. Windows 10 kennt diese Attribute nicht – der Fehler wird
-            // ignoriert, dort reicht der Dunkelmodus.
-            let _ = set(DWMWA_CAPTION_COLOR, 0x0000_0000);
-            let _ = set(DWMWA_TEXT_COLOR, 0x00e6_e6e6);
+            let _ = set(DWMWA_USE_IMMERSIVE_DARK_MODE, u32::from(!light));
+            // COLORREF = 0x00BBGGRR, Farben aus `theme`: schwarze bzw. weiße Titelleiste,
+            // passender Text, orangener Fensterrahmen. Windows 10 kennt diese Attribute nicht –
+            // der Fehler wird ignoriert, dort reicht der Hell-/Dunkelmodus.
+            let (caption, text) = if light { (0x00ff_ffff, 0x001a_1a1a) } else { (0x0000_0000, 0x00e6_e6e6) };
+            let _ = set(DWMWA_CAPTION_COLOR, caption);
+            let _ = set(DWMWA_TEXT_COLOR, text);
             let _ = set(DWMWA_BORDER_COLOR, 0x0000_8aff);
             // SAFETY: Das Hauptfenster lebt so lange wie die App.
             let _ = unsafe {
@@ -614,7 +615,7 @@ impl WebEngine {
 
         let builder = match url {
             Some(url) => builder.with_url(url),
-            None => builder.with_html(BLANK_PAGE),
+            None => builder.with_html(if crate::theme::is_light() { BLANK_PAGE_LIGHT } else { BLANK_PAGE }),
         };
 
         #[cfg(windows)]
@@ -833,6 +834,8 @@ impl WebEngine {
     }
 }
 
-/// Leere Startseite – lädt sofort, passt zum dunklen Yul-Design.
+/// Leere Startseite – lädt sofort, passt zur Ansicht (dunkel bzw. hell, siehe `theme`).
 const BLANK_PAGE: &str = "<!doctype html><meta charset=utf-8><title>Yul</title>\
 <style>html{background:#000;color-scheme:dark}</style>";
+const BLANK_PAGE_LIGHT: &str = "<!doctype html><meta charset=utf-8><title>Yul</title>\
+<style>html{background:#fff;color-scheme:light}</style>";

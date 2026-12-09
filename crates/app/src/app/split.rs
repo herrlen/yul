@@ -146,7 +146,7 @@ impl Yul {
             let header = egui::Rect::from_min_size(r.min + egui::vec2(0.0, push_down), egui::vec2(r.width(), HEADER));
             let body = egui::Rect::from_min_max(r.min + egui::vec2(0.0, HEADER), r.max);
             let active = view == self.active;
-            let (fill, text) = if active { (theme::ACCENT, Color32::BLACK) } else { (theme::SURFACE_2, theme::TEXT) };
+            let (fill, text) = if active { (theme::ACCENT, Color32::BLACK) } else { (theme::surface_2(), theme::text()) };
             let title = self.page(view).map_or_else(String::new, |p| {
                 if !p.title.is_empty() {
                     p.title.clone()

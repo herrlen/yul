@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "comment": "Domains, die direkt in Engine B (System-WebView) laden. Subdomains sind eingeschlossen. Servo hat weder Media Source Extensions noch EME – Video-Plattformen und Mediatheken gehören deshalb hierher. Stand der Prüfung: 8. 12. 2026, Servo e61a1d11e.",
+  "comment": "Domains, die direkt in Engine B (System-WebView) laden. Subdomains sind eingeschlossen. Servo hat weder Media Source Extensions noch EME – Video-Plattformen und Mediatheken gehören deshalb hierher. Stand der Prüfung: 8. und 9. 12. 2026, Servo e61a1d11e. Seiten mit Bot-Sperre (Cloudflare, Akamai, DataDome) oder „Browser nicht unterstützt“ in Servo stehen ebenfalls hier.",
   "engine_b": [
     "duckduckgo.com",
     "google.com",
@@ -64,6 +64,26 @@
     "postbank.de",
     "n26.com",
     "elster.de",
-    "id.bund.de"
+    "id.bund.de",
+    "kaufland.de",
+    "thalia.de",
+    "cyberport.de",
+    "allianz.de",
+    "indeed.com",
+    "aldi-nord.de",
+    "hm.com",
+    "bauhaus.info",
+    "etsy.com",
+    "tripadvisor.de",
+    "canva.com",
+    "proton.me",
+    "duolingo.com",
+    "aboutyou.de",
+    "soundcloud.com",
+    "bvg.de",
+    "wolt.com",
+    "arbeitsagentur.de",
+    "o2online.de",
+    "polizei.de"
   ]
 }

@@ -46,19 +46,71 @@ jobs:
           cargo build -p yul --release --target aarch64-apple-darwin
           cargo build -p yul --release --target x86_64-apple-darwin
 
+      # Signatur: Mit den Secrets MAC_CERT_P12 (Developer-ID-Application-Zertifikat als
+      # .p12, Base64), MAC_CERT_PASSWORD, APPLE_ID, APPLE_TEAM_ID und APPLE_APP_PASSWORD
+      # (app-spezifisches Passwort) wird Yul mit Developer ID signiert und von Apple
+      # beglaubigt (notarisiert) – dann keine Gatekeeper-Warnung mehr. Ohne die Secrets
+      # Ad-hoc-Signatur wie bisher (Pflicht auf Apple Silicon). Anleitung: docs/code-signing.md
       - name: Yul.app packen
+        env:
+          MAC_CERT_P12: ${{ secrets.MAC_CERT_P12 }}
+          MAC_CERT_PASSWORD: ${{ secrets.MAC_CERT_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
         run: |
+          set -euo pipefail
           VERSION=$(sed -n 's/^version *= *"\(.*\)"/\1/p' Cargo.toml | head -1)
           APP=dist/Yul.app
           mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
           lipo -create -output "$APP/Contents/MacOS/yul" \
             target/aarch64-apple-darwin/release/yul target/x86_64-apple-darwin/release/yul
           sed "s/@VERSION@/$VERSION/g" packaging/macos/Info.plist > "$APP/Contents/Info.plist"
-          # Ohne Apple-Entwicklerkonto: Ad-hoc-Signatur (Pflicht auf Apple Silicon).
-          codesign --force --deep --sign - "$APP"
+
+          if [ -n "$MAC_CERT_P12" ]; then
+            # Eigener Schlüsselbund nur für diesen Lauf; wird am Ende gelöscht.
+            KC="$RUNNER_TEMP/yul-sign.keychain-db"
+            KC_PW=$(uuidgen)
+            echo "$MAC_CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+            security create-keychain -p "$KC_PW" "$KC"
+            security set-keychain-settings -lut 3600 "$KC"
+            security unlock-keychain -p "$KC_PW" "$KC"
+            security import "$RUNNER_TEMP/cert.p12" -k "$KC" -P "$MAC_CERT_PASSWORD" -T /usr/bin/codesign
+            security set-key-partition-list -S apple-tool:,apple: -s -k "$KC_PW" "$KC" > /dev/null
+            security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
+            rm -f "$RUNNER_TEMP/cert.p12"
+            IDENTITY="Developer ID Application"
+            # Hardened Runtime + Zeitstempel sind Pflicht für die Beglaubigung.
+            codesign --force --options runtime --timestamp --sign "$IDENTITY" --keychain "$KC" "$APP"
+            codesign --verify --strict --verbose=2 "$APP"
+            notarize() {
+              xcrun notarytool submit "$1" --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" \
+                --password "$APPLE_APP_PASSWORD" --wait --timeout 30m --output-format json > "$RUNNER_TEMP/notary.json" || true
+              cat "$RUNNER_TEMP/notary.json"
+              if ! grep -q '"status" *: *"Accepted"' "$RUNNER_TEMP/notary.json"; then
+                ID=$(sed -n 's/.*"id" *: *"\([^"]*\)".*/\1/p' "$RUNNER_TEMP/notary.json" | head -1)
+                [ -n "$ID" ] && xcrun notarytool log "$ID" --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD" || true
+                echo "Beglaubigung abgelehnt"; exit 1
+              fi
+            }
+            # Erst die App beglaubigen und das Ticket anheften – sie geht auch ins Update-Archiv.
+            ditto -c -k --keepParent "$APP" "$RUNNER_TEMP/Yul.zip"
+            notarize "$RUNNER_TEMP/Yul.zip"
+            xcrun stapler staple "$APP"
+          else
+            codesign --force --deep --sign - "$APP"
+          fi
+
           # DMG mit Verknüpfung zu „Programme“ zum Hineinziehen.
           mkdir -p dist/dmg && cp -R "$APP" dist/dmg/ && ln -s /Applications dist/dmg/Programme
           hdiutil create -volname Yul -srcfolder dist/dmg -ov -format UDZO dist/Yul-macOS.dmg
+          if [ -n "$MAC_CERT_P12" ]; then
+            codesign --force --timestamp --sign "$IDENTITY" --keychain "$KC" dist/Yul-macOS.dmg
+            notarize dist/Yul-macOS.dmg
+            xcrun stapler staple dist/Yul-macOS.dmg
+            spctl --assess --type open --context context:primary-signature -v dist/Yul-macOS.dmg
+            security delete-keychain "$KC"
+          fi
           # Ohne ._-Dateien und erweiterte Attribute – die Signatur steckt in der App selbst.
           COPYFILE_DISABLE=1 tar --no-mac-metadata -czf dist/Yul-macOS-app.tar.gz -C dist Yul.app
 

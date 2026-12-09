@@ -46,14 +46,10 @@ const MAX_SUGGESTIONS: usize = 6;
 const ICON_SIZE: f32 = 28.0;
 const MENU_WIDTH: f32 = 300.0;
 const MENU_ITEM_HEIGHT: f32 = 30.0;
-const MENU_ITEMS: usize = 5;
+const MENU_ITEMS: usize = 6;
 const MENU_PADDING: f32 = 4.0;
 /// Zeile mit der Versionsnummer unter den Menüeinträgen.
 const MENU_VERSION_HEIGHT: f32 = 20.0;
-/// Hinweise zu Leistenelementen erscheinen nach so langem Verharren.
-const HINT_DELAY: Duration = Duration::from_millis(350);
-const HINT_FONT: f32 = 13.0;
-const HINT_PADDING: f32 = 8.0;
 
 /// Eintrag im Menü „☰“.
 enum MenuPick {
@@ -61,19 +57,9 @@ enum MenuPick {
     Action(Action),
     /// Fenster im anderen Modus (privat ↔ normal) öffnen.
     OtherWindow,
-    /// Vier Fenster auf dem Bildschirm verteilen.
+    /// Vier Fenster auf dem Bildschirm verteilen bzw. zurück zu einem.
     FourWindows,
-}
-
-/// Hinweis zu einem Element der Leiste. egui-Tooltips lägen unter der Seite (die WebView ist
-/// ein natives Fenster über egui) – deshalb ein Streifen unter der Leiste, für den die Seite
-/// nach unten rückt (wie beim Menü).
-struct BarHint {
-    id: egui::Id,
-    /// Linke Kante des Elements.
-    x: f32,
-    text: String,
-    since: Instant,
+    Help,
 }
 
 /// Setting-Schlüssel: Eintrag, der zuletzt angezeigt wurde (für den Start).
@@ -108,6 +94,8 @@ enum Overlay {
     AiConsent(AiKind),
     /// Lokales Modell herunterladen und einrichten.
     LocalAi(Box<localai::SetupView>),
+    /// Hilfe aus dem Menü: Leiste, Engines, Tastenkürzel.
+    Help,
 }
 
 /// Eine WebView und der Stapel-Eintrag, den sie zeigt.
@@ -207,10 +195,6 @@ pub struct Yul {
     menu_open: bool,
     /// Rechte Kante des Menüknopfs (dort richtet sich das Menü aus).
     menu_anchor: f32,
-    /// Hinweis zum Leistenelement unter der Maus (siehe [`BarHint`]) …
-    bar_hint: Option<BarHint>,
-    /// … und der Kandidat aus dem laufenden Frame.
-    hint_candidate: Option<(egui::Id, f32, String)>,
     egui_ctx: egui::Context,
 
     /// Geteilte Ansicht: Ansichten in Feld-Reihenfolge (leer = eine Seite, sonst 2–4,
@@ -332,6 +316,8 @@ pub struct Yul {
     restores: u32,
     /// Mit `--tile` gestartet: im ersten Frame in dieses Viertel des Bildschirms rücken.
     tile_at: Option<crate::tile::Area>,
+    /// Gehört zu den 4 Fenstern einer Aufteilung (Knopf zeigt dann „zurück zu einem“).
+    tile_group: Option<crate::tile::Group>,
 }
 
 impl Yul {
@@ -398,6 +384,7 @@ impl Yul {
         // Neues Fenster aus „4 Fenster“: startet leer statt mit der zuletzt offenen Seite
         // (die zeigt schon das Fenster, aus dem es kam).
         let tile_at = crate::tile::arg();
+        let tile_group = crate::tile::group_arg().and_then(|id| crate::tile::Group::join(&data_dir, &id, &cc.egui_ctx));
         if tile_at.is_some() {
             settings.last_url.clear();
         }
@@ -469,8 +456,6 @@ impl Yul {
             web_dir,
             menu_open: false,
             menu_anchor: 0.0,
-            bar_hint: None,
-            hint_candidate: None,
             egui_ctx: cc.egui_ctx.clone(),
             split: Vec::new(),
             pane_rects: Vec::new(),
@@ -529,6 +514,7 @@ impl Yul {
             last_capture: None,
             restores: 0,
             tile_at,
+            tile_group,
         }
     }
 
@@ -1766,24 +1752,15 @@ impl Yul {
 
     // ---------- UI ----------
 
-    /// Merkt den Hinweis zu einem Leistenelement, wenn die Maus darauf steht (siehe [`BarHint`]).
-    fn hint(&mut self, resp: &egui::Response, text: impl FnOnce() -> String) {
-        if resp.hovered() {
-            self.hint_candidate = Some((resp.id, resp.rect.left(), text()));
-        }
-    }
-
+    // Keine Hinweise beim Überfahren (Nutzerwunsch): Erklärungen stehen in der Hilfe (Menü).
     fn bar_ui(&mut self, ui: &mut egui::Ui) {
-        self.hint_candidate = None;
         ui.horizontal_centered(|ui| {
             ui.add_space(6.0);
             let back = icon_button(ui, Icon::Back, false);
-            self.hint(&back, || "Zurück (Alt+←)".into());
             if back.clicked() {
                 self.run_action(Action::Back);
             }
             let forward = icon_button(ui, Icon::Forward, false);
-            self.hint(&forward, || "Vor (Alt+→)".into());
             if forward.clicked() {
                 self.run_action(Action::Forward);
             }
@@ -1875,19 +1852,18 @@ impl Yul {
             }
 
             let plus = icon_button(ui, Icon::Plus, false);
-            self.hint(&plus, || "Neue Seite (Strg+T) – die jetzige bleibt im Dashboard".into());
             if plus.clicked() {
                 self.run_action(Action::NewPage);
             }
-            let four = icon_button(ui, Icon::Tile, false);
-            self.hint(&four, || "4 Fenster: dieses und drei neue teilen sich den Bildschirm".into());
+            // Orange gefüllt, solange die 4 Fenster offen sind: Klick führt zu einem zurück.
+            let tiled = self.tile_group.is_some();
+            let four = icon_button(ui, if tiled { Icon::TileBack } else { Icon::Tile }, tiled);
             if four.clicked() {
-                self.open_four_windows();
+                self.toggle_four_windows();
             }
-            if let Some(v) = &update_ready {
+            if update_ready.is_some() {
                 let label = theme::badge(" Update ", theme::GOOD);
                 let r = as_button(ui.add(egui::Label::new(label).sense(egui::Sense::click())), "Update: neu starten");
-                self.hint(&r, || format!("Yul {v} ist geladen – klicken zum Neustarten (sonst beim nächsten Start)"));
                 if r.clicked() {
                     self.restart_on_exit = true;
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
@@ -1900,10 +1876,6 @@ impl Yul {
                 RichText::new(" Dashboard ").monospace().color(theme::TEXT)
             };
             let r = as_button(ui.add(egui::Label::new(stack).sense(egui::Sense::click())), "Dashboard");
-            self.hint(&r, || {
-                "Alle Seiten dieser Sitzung (Strg+K). „daneben“ auf einer Karte öffnet bis zu 4 Seiten nebeneinander."
-                    .into()
-            });
             if r.clicked() {
                 self.run_action(Action::Stack);
             }
@@ -1911,27 +1883,13 @@ impl Yul {
                 self.toggle_full_load();
             }
             // Privat: Klick öffnet ein Fenster im anderen Modus (eigener Prozess, eigene Daten).
-            let (label, tip) = if self.private {
-                (
-                    theme::badge(" privat ", theme::ACCENT),
-                    "Privates Fenster: Verlauf, Dashboard, Cookies und Logins werden beim Schließen gelöscht.\n\
-                     Klick: normales Fenster öffnen",
-                )
-            } else {
-                (
-                    theme::badge_off(" privat "),
-                    "Normales Fenster: Verlauf, Dashboard und Logins bleiben gespeichert.\n\
-                     Klick: privates Fenster öffnen",
-                )
-            };
+            let label = if self.private { theme::badge(" privat ", theme::ACCENT) } else { theme::badge_off(" privat ") };
             let name = if self.private { "Normales Fenster öffnen" } else { "Privates Fenster öffnen" };
             let r = as_button(ui.add(egui::Label::new(label).sense(egui::Sense::click())), name);
-            self.hint(&r, || tip.into());
             if r.clicked() {
                 self.open_other_window();
             }
             let menu = icon_button(ui, Icon::Menu, self.menu_open);
-            self.hint(&menu, || "Menü".into());
             if menu.clicked() {
                 self.menu_open = !self.menu_open;
                 if self.menu_open {
@@ -1941,31 +1899,6 @@ impl Yul {
             }
             self.menu_anchor = menu.rect.right();
         });
-    }
-
-    /// Übernimmt den Hinweis-Kandidaten dieses Frames. Liefert Lage und Text, sobald die Maus
-    /// lange genug auf dem Element steht (sonst kurz danach ein neuer Frame).
-    fn update_bar_hint(&mut self, ctx: &egui::Context) -> Option<(f32, std::sync::Arc<egui::Galley>)> {
-        match self.hint_candidate.take() {
-            None => self.bar_hint = None,
-            Some((id, x, text)) => match &mut self.bar_hint {
-                Some(h) if h.id == id => {
-                    h.x = x;
-                    h.text = text;
-                }
-                _ => self.bar_hint = Some(BarHint { id, x, text, since: Instant::now() }),
-            },
-        }
-        let h = self.bar_hint.as_ref()?;
-        let waited = h.since.elapsed();
-        if waited < HINT_DELAY {
-            ctx.request_repaint_after(HINT_DELAY - waited);
-            return None;
-        }
-        let galley = ctx.fonts_mut(|f| {
-            f.layout(h.text.clone(), egui::FontId::proportional(HINT_FONT), theme::TEXT, 460.0)
-        });
-        Some((h.x, galley))
     }
 
     /// Aufgeklapptes Menü „☰“ unter der Leiste, rechtsbündig. Die Seite rückt dafür nach unten
@@ -1993,7 +1926,8 @@ impl Yul {
                 if item(ui, "Neue Seite", "Strg+T") {
                     pick = Some(MenuPick::NewPage);
                 }
-                if item(ui, "4 Fenster nebeneinander", "") {
+                let four = if self.tile_group.is_some() { "Zurück zu einem Fenster" } else { "4 Fenster nebeneinander" };
+                if item(ui, four, "") {
                     pick = Some(MenuPick::FourWindows);
                 }
                 if item(ui, "Dashboard", "Strg+K") {
@@ -2005,6 +1939,9 @@ impl Yul {
                 let other = if self.private { "Neues normales Fenster" } else { "Neues privates Fenster" };
                 if item(ui, other, "") {
                     pick = Some(MenuPick::OtherWindow);
+                }
+                if item(ui, "Hilfe", "") {
+                    pick = Some(MenuPick::Help);
                 }
                 ui.add_sized(
                     [width, MENU_VERSION_HEIGHT],
@@ -2028,7 +1965,12 @@ impl Yul {
                 }
             }
             MenuPick::OtherWindow => self.open_other_window(),
-            MenuPick::FourWindows => self.open_four_windows(),
+            MenuPick::FourWindows => self.toggle_four_windows(),
+            MenuPick::Help => {
+                self.end_editing(true);
+                self.overlay = Overlay::Help;
+                self.focus_shell();
+            }
         }
     }
 
@@ -2053,9 +1995,17 @@ impl Yul {
                 return;
             }
         };
+        let group = match crate::tile::Group::create(&self.data_dir, crate::tile::current(&parent), &self.egui_ctx) {
+            Ok(g) => g,
+            Err(e) => {
+                log::error!("4 Fenster: Gruppe anlegen: {e}");
+                self.toggle_notice("Die neuen Fenster ließen sich nicht öffnen (Details im Log).");
+                return;
+            }
+        };
         let mut failed = 0;
         for q in &quarters[1..] {
-            match std::process::Command::new(&exe).arg(mode).arg(q.arg()).spawn() {
+            match std::process::Command::new(&exe).arg(mode).arg(q.arg()).arg(group.arg()).spawn() {
                 Ok(c) => log::info!("4 Fenster: {} geöffnet (Prozess {})", q.arg(), c.id()),
                 Err(e) => {
                     log::error!("4 Fenster: {e}");
@@ -2064,8 +2014,22 @@ impl Yul {
             }
         }
         crate::tile::place(&parent, quarters[0]);
+        self.tile_group = Some(group);
         if failed > 0 {
             self.toggle_notice("Nicht alle Fenster ließen sich öffnen (Details im Log).");
+        }
+    }
+
+    /// Knopf „4 Fenster“: aufteilen – oder, wenn dieses Fenster schon zu einer Aufteilung
+    /// gehört, zurück zu einem Fenster (dieses bleibt, die anderen schließen sich).
+    fn toggle_four_windows(&mut self) {
+        let Some(group) = self.tile_group.take() else {
+            self.open_four_windows();
+            return;
+        };
+        log::info!("4 Fenster: zurück zu einem Fenster");
+        if let (Some(parent), Some(saved)) = (self.parent, group.dissolve()) {
+            crate::tile::restore(&parent, saved);
         }
     }
 
@@ -2086,48 +2050,71 @@ impl Yul {
 
     /// Schild „A“/„B“ der sichtbaren Seite. Klick = Engine wechseln (wie Strg+E).
     fn engine_badge(&mut self, ui: &mut egui::Ui) -> bool {
-        let (letter, color, tip) = match self.active_page() {
-            None => ('B', theme::TEXT_WEAK, "Engine wird gestartet …".to_owned()),
+        let (letter, color) = match self.active_page() {
+            None => ('B', theme::TEXT_WEAK),
             Some(p) => {
-                let kind = p.engine.kind;
-                let name = match kind {
-                    EngineKind::A if p.engine.is_servo() => "Engine A – Servo (Yuls eigene, schnelle Engine)",
-                    EngineKind::A => "Engine A – Platzhalter für Servo (eigenes WebView2-Profil)",
-                    EngineKind::B => "Engine B – Edge-WebView (für Seiten, die in Servo nicht laufen)",
-                };
                 // Engine-Anzeige ist eine Information (Blau); Rückfall auf die andere Engine Orange.
                 let color = match &p.route {
                     Route::Fallback(_) => theme::ACCENT,
                     _ => theme::INFO,
                 };
-                (kind.letter(), color, format!("{name}\n{}\n\nKlick oder Strg+E: Engine wechseln", p.route.describe()))
+                (p.engine.kind.letter(), color)
             }
         };
         let label = theme::badge(format!(" {letter} "), color).strong();
         let r = as_button(ui.add(egui::Label::new(label).sense(egui::Sense::click())), &format!("Engine {letter}"));
-        self.hint(&r, || tip);
         r.clicked()
+    }
+
+    /// Engine der sichtbaren Seite und warum (für die Hilfe).
+    fn engine_info(&self) -> String {
+        match self.active_page() {
+            None => "Die Engine wird gestartet …".to_owned(),
+            Some(p) => {
+                let name = match p.engine.kind {
+                    EngineKind::A if p.engine.is_servo() => "Engine A – Servo (Yuls eigene, schnelle Engine)",
+                    EngineKind::A => "Engine A – Platzhalter für Servo (eigenes WebView2-Profil)",
+                    EngineKind::B => "Engine B – System-WebView (für Seiten, die in Servo nicht laufen)",
+                };
+                format!("{name}\n{}", p.route.describe())
+            }
+        }
     }
 
     /// Schild „Blocker“ mit der Zahl blockierter Requests. Klick = „Diese Seite vollständig laden“.
     fn compiler_badge(&mut self, ui: &mut egui::Ui) -> bool {
         let c = self.compiler.borrow();
         let p = c.page();
-        let (text, color, tip) = if !c.enabled {
-            ("aus".to_owned(), theme::TEXT_WEAK, "Der Blocker ist in den Einstellungen abgeschaltet.".to_owned())
+        let (text, color) = if !c.enabled {
+            ("aus".to_owned(), theme::TEXT_WEAK)
         } else if p.full_load {
-            (
-                // Schutz für diese Seite abgeschaltet: Vorsicht.
-                "voll".to_owned(),
-                theme::DANGER,
-                format!(
-                    "{} wird vollständig geladen (kein Blocker, kein Budget).\nKlick: Blocker wieder einschalten.",
-                    p.site.as_deref().unwrap_or("Diese Seite")
-                ),
+            // Schutz für diese Seite abgeschaltet: Vorsicht.
+            ("voll".to_owned(), theme::DANGER)
+        } else {
+            (p.blocked().to_string(), theme::GOOD)
+        };
+        let label = theme::badge(format!(" Blocker {text} "), color);
+        let clickable = c.enabled && p.site.is_some();
+        drop(c);
+        let r = ui.add(egui::Label::new(label).sense(egui::Sense::click()));
+        let r = if clickable { as_button(r, &format!("Blocker {text}")) } else { r };
+        clickable && r.clicked()
+    }
+
+    /// Was der Blocker auf der sichtbaren Seite getan hat (für die Hilfe).
+    fn blocker_info(&self) -> String {
+        let c = self.compiler.borrow();
+        let p = c.page();
+        if !c.enabled {
+            "Der Blocker ist in den Einstellungen abgeschaltet.".to_owned()
+        } else if p.full_load {
+            format!(
+                "{} wird vollständig geladen (kein Blocker, kein Budget). Klick aufs Schild schaltet den Blocker wieder ein.",
+                p.site.as_deref().unwrap_or("Diese Seite")
             )
         } else {
             let mut tip = format!(
-                "Blocker für Werbung und Tracker\n{} von {} Requests blockiert ({} durch Skript-Budget)\n≈ {} KB eingespart (geschätzt)\nDrittanbieter-JS geladen: {} KB von {} KB Budget",
+                "{} von {} Requests blockiert ({} durch Skript-Budget)\n≈ {} KB eingespart (geschätzt)\nDrittanbieter-JS geladen: {} KB von {} KB Budget",
                 p.blocked(),
                 p.requests,
                 p.blocked_budget,
@@ -2144,16 +2131,8 @@ impl Yul {
             if !c.has_engine() {
                 tip += "\n(Filterlisten werden noch geladen)";
             }
-            tip += "\n\nKlick: Diese Seite vollständig laden";
-            (p.blocked().to_string(), theme::GOOD, tip)
-        };
-        let label = theme::badge(format!(" Blocker {text} "), color);
-        let clickable = c.enabled && p.site.is_some();
-        drop(c);
-        let r = ui.add(egui::Label::new(label).sense(egui::Sense::click()));
-        let r = if clickable { as_button(r, &format!("Blocker {text}")) } else { r };
-        self.hint(&r, || tip);
-        clickable && r.clicked()
+            tip
+        }
     }
 
     fn suggestions_ui(&mut self, ui: &mut egui::Ui) {
@@ -2199,8 +2178,115 @@ impl Yul {
             Overlay::Ai(_) => self.ai_ui(ui),
             Overlay::AiConsent(_) => self.ai_consent_ui(ui),
             Overlay::LocalAi(_) => self.local_setup_ui(ui),
+            Overlay::Help => self.help_ui(ui),
         }
         if ui.input(|i| i.key_pressed(Key::Escape)) && !self.editing {
+            self.overlay = Overlay::None;
+        }
+    }
+
+    /// Hilfe (Menü → „Hilfe“): was die Leiste zeigt, A/B, Tastenkürzel und was auf der
+    /// sichtbaren Seite gerade passiert. Ersetzt die früheren Hinweise beim Überfahren.
+    fn help_ui(&mut self, ui: &mut egui::Ui) {
+        let mod_key = if cfg!(target_os = "macos") { "Cmd" } else { "Strg" };
+        let engine = self.engine_info();
+        let blocker = self.blocker_info();
+        let mut close = false;
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            ui.heading("Hilfe");
+            ui.add_space(12.0);
+
+            // Zwei Spalten; der Text rechts bricht um (ein Grid ließe ihn aus dem Fenster laufen).
+            let rows = |ui: &mut egui::Ui, rows: &[(&str, String)]| {
+                const LEFT: f32 = 190.0;
+                let right = (ui.available_width() - LEFT - 8.0).clamp(240.0, 640.0);
+                for (what, text) in rows {
+                    ui.horizontal_top(|ui| {
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(LEFT, 0.0),
+                            egui::Layout::top_down(egui::Align::LEFT),
+                            |ui| {
+                                ui.set_width(LEFT);
+                                ui.label(RichText::new(*what).strong());
+                            },
+                        );
+                        ui.vertical(|ui| {
+                            ui.set_max_width(right);
+                            ui.add(egui::Label::new(text.as_str()).wrap());
+                        });
+                    });
+                    ui.add_space(6.0);
+                }
+            };
+
+            ui.label(RichText::new("Die Leiste").size(16.0).color(theme::ACCENT));
+            ui.add_space(6.0);
+            rows(ui, &[
+                ("Pfeile", "Zurück und vor (Alt+Pfeil links / Alt+Pfeil rechts).".into()),
+                (
+                    "A / B",
+                    "Welche Engine die Seite anzeigt. A = Servo, Yuls eigene schnelle Engine. \
+                     B = die System-WebView (Windows: Edge WebView2, Mac: WebKit) – Standard, \
+                     läuft auf praktisch jeder Seite. Blau = normal gewählt, orange = Yul ist \
+                     auf die andere Engine ausgewichen, weil die Seite dort nicht lief. \
+                     Klick aufs Schild oder "
+                        .to_owned()
+                        + mod_key
+                        + "+E wechselt die Engine für diese Seite.",
+                ),
+                ("Adressleiste", format!("Suchen oder Adresse eingeben ({mod_key}+L oder F6). Ein „?“ am Anfang fragt die KI zur Seite.")),
+                ("+", format!("Neue leere Seite ({mod_key}+T). Die jetzige bleibt im Dashboard.")),
+                (
+                    "4 Kästen",
+                    "4 Fenster: Dieses Fenster und drei neue teilen sich den Bildschirm. Danach ist \
+                     der Knopf orange – ein Klick (in einem der vier Fenster) lässt nur dieses \
+                     Fenster stehen, in alter Größe."
+                        .into(),
+                ),
+                (
+                    "Dashboard",
+                    format!("Alle Seiten dieser Sitzung ({mod_key}+K). „daneben“ oder Umschalt+Enter öffnet bis zu 4 Seiten nebeneinander in diesem Fenster."),
+                ),
+                (
+                    "Blocker",
+                    "Zahl der blockierten Anfragen (Werbung, Tracker, Cookie-Banner). Klick: diese Seite \
+                     vollständig laden (rot „voll“), noch ein Klick schaltet den Blocker wieder ein."
+                        .into(),
+                ),
+                (
+                    "privat",
+                    "Orange = privates Fenster: Verlauf, Dashboard, Cookies und Logins werden beim Schließen \
+                     gelöscht. Grau = normales Fenster. Klick öffnet ein Fenster im anderen Modus."
+                        .into(),
+                ),
+            ]);
+
+            ui.add_space(16.0);
+            ui.label(RichText::new("Tastenkürzel").size(16.0).color(theme::ACCENT));
+            ui.add_space(6.0);
+            rows(ui, &[
+                (&*format!("{mod_key}+L, F6"), "Adressleiste".into()),
+                (&*format!("{mod_key}+T"), "Neue Seite".into()),
+                (&*format!("{mod_key}+K"), "Dashboard".into()),
+                (&*format!("{mod_key}+E"), "Engine wechseln (A oder B)".into()),
+                (&*format!("{mod_key}+J"), "Seite zusammenfassen (KI, falls eingeschaltet)".into()),
+                (&*format!("{mod_key}+,"), "Einstellungen".into()),
+                ("Alt+Pfeil links / rechts", "Zurück / vor".into()),
+                (&*format!("F5, {mod_key}+R"), "Neu laden".into()),
+                ("Esc", "Menü, Dashboard, Einstellungen oder diese Hilfe schließen".into()),
+            ]);
+
+            ui.add_space(16.0);
+            ui.label(RichText::new("Diese Seite").size(16.0).color(theme::ACCENT));
+            ui.add_space(6.0);
+            rows(ui, &[("Engine", engine), ("Blocker", blocker)]);
+
+            ui.add_space(20.0);
+            if ui.button("Zurück zur Seite (Esc)").clicked() {
+                close = true;
+            }
+        });
+        if close {
             self.overlay = Overlay::None;
         }
     }
@@ -2971,6 +3057,12 @@ impl eframe::App for Yul {
             }
             self.window_fitted = true;
         }
+        // Ein anderes der 4 Fenster hat „zurück zu einem Fenster“ gewählt: dieses schließt sich.
+        if self.tile_group.as_ref().is_some_and(crate::tile::Group::closing) {
+            self.tile_group = None;
+            log::info!("4 Fenster: anderes Fenster bleibt, dieses schließt sich");
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
         self.fit_window_to_monitor(&ctx);
         self.ensure_engine(frame);
         self.handle_filter_updates();
@@ -3049,10 +3141,7 @@ impl eframe::App for Yul {
         } else {
             0.0
         };
-        // Hinweis zum Leistenelement unter der Maus – nicht neben Menü und Vorschlägen.
-        let hint = self.update_bar_hint(&ctx).filter(|_| menu_h == 0.0 && suggestions_h == 0.0);
-        let hint_h = hint.as_ref().map_or(0.0, |(_, g)| g.size().y + 2.0 * HINT_PADDING + 8.0);
-        let push_down = suggestions_h + menu_h + hint_h;
+        let push_down = suggestions_h + menu_h;
 
         let content = egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(page_bg))
@@ -3068,10 +3157,6 @@ impl eframe::App for Yul {
                 };
                 if !overlay && self.reveal.is_some() {
                     self.reveal_ui(ui, rect);
-                }
-                if let Some((x, galley)) = hint {
-                    ui.add_space(4.0);
-                    hint_ui(ui, x, galley);
                 }
                 if suggestions_h > 0.0 {
                     ui.add_space(4.0);
@@ -3169,6 +3254,8 @@ enum Icon {
     Plus,
     /// Vier Kästen im Quadrat: „4 Fenster“.
     Tile,
+    /// Ein großer Kasten: zurück zu einem Fenster.
+    TileBack,
     Menu,
 }
 
@@ -3189,6 +3276,7 @@ fn icon_button(ui: &mut egui::Ui, icon: Icon, active: bool) -> egui::Response {
             Icon::Forward => "Vor",
             Icon::Plus => "Neue Seite",
             Icon::Tile => "4 Fenster nebeneinander",
+            Icon::TileBack => "Zurück zu einem Fenster",
             Icon::Menu => "Menü",
         },
     );
@@ -3230,6 +3318,10 @@ fn icon_button(ui: &mut egui::Ui, icon: Icon, active: bool) -> egui::Response {
                 }
             }
         }
+        Icon::TileBack => {
+            let r = egui::Rect::from_center_size(c, egui::vec2(12.0, 12.0));
+            p.rect_stroke(r, 1.5, egui::Stroke::new(1.6, color), egui::StrokeKind::Middle);
+        }
         Icon::Menu => {
             for dy in [-4.5, 0.0, 4.5] {
                 p.line_segment([c + egui::vec2(-s, dy), c + egui::vec2(s, dy)], stroke);
@@ -3237,21 +3329,6 @@ fn icon_button(ui: &mut egui::Ui, icon: Icon, active: bool) -> egui::Response {
         }
     }
     resp
-}
-
-/// Hinweis-Streifen unter der Leiste (siehe [`BarHint`]), links bündig mit dem Element,
-/// notfalls nach links verschoben, damit er ins Fenster passt.
-fn hint_ui(ui: &mut egui::Ui, x: f32, galley: std::sync::Arc<egui::Galley>) {
-    let size = galley.size() + egui::vec2(2.0 * HINT_PADDING, 2.0 * HINT_PADDING);
-    let area = ui.max_rect();
-    let left = x.min(area.right() - size.x - 8.0).max(area.left());
-    let top = ui.cursor().top();
-    let rect = egui::Rect::from_min_size(egui::pos2(left, top), size);
-    ui.allocate_space(egui::vec2(area.width(), size.y));
-    let painter = ui.painter();
-    painter.rect_filled(rect, 6.0, theme::SURFACE);
-    painter.rect_stroke(rect, 6.0, egui::Stroke::new(1.0, theme::ACCENT), egui::StrokeKind::Inside);
-    painter.galley(rect.min + egui::vec2(HINT_PADDING, HINT_PADDING), galley, theme::TEXT);
 }
 
 /// Fenstermodus aus der Befehlszeile: `--private` / `--normal` (sonst die Einstellung).

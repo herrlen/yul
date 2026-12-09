@@ -2072,7 +2072,7 @@ impl Yul {
             None => "Die Engine wird gestartet …".to_owned(),
             Some(p) => {
                 let name = match p.engine.kind {
-                    EngineKind::A if p.engine.is_servo() => "Engine A – Servo (Yuls eigene, schnelle Engine)",
+                    EngineKind::A if p.engine.is_servo() => "Engine A – Servo (Yuls eigene Engine, in Erprobung)",
                     EngineKind::A => "Engine A – Platzhalter für Servo (eigenes WebView2-Profil)",
                     EngineKind::B => "Engine B – System-WebView (für Seiten, die in Servo nicht laufen)",
                 };
@@ -2225,14 +2225,14 @@ impl Yul {
                 ("Pfeile", "Zurück und vor (Alt+Pfeil links / Alt+Pfeil rechts).".into()),
                 (
                     "A / B",
-                    "Welche Engine die Seite anzeigt. A = Servo, Yuls eigene schnelle Engine. \
+                    "Welche Engine die Seite anzeigt. A = Servo, Yuls eigene Engine (in Erprobung). \
                      B = die System-WebView (Windows: Edge WebView2, Mac: WebKit) – Standard, \
                      läuft auf praktisch jeder Seite. Blau = normal gewählt, orange = Yul ist \
                      auf die andere Engine ausgewichen, weil die Seite dort nicht lief. \
                      Klick aufs Schild oder "
                         .to_owned()
                         + mod_key
-                        + "+E wechselt die Engine für diese Seite.",
+                        + "+E wechselt die Engine für diese Seite. Welche wann? Siehe „A oder B?“ weiter unten.",
                 ),
                 ("Adressleiste", format!("Suchen oder Adresse eingeben ({mod_key}+L oder F6). Ein „?“ am Anfang fragt die KI zur Seite.")),
                 ("+", format!("Neue leere Seite ({mod_key}+T). Die jetzige bleibt im Dashboard.")),
@@ -2260,6 +2260,63 @@ impl Yul {
                         .into(),
                 ),
             ]);
+
+            ui.add_space(16.0);
+            ui.label(RichText::new("A oder B?").size(16.0).color(theme::ACCENT));
+            ui.add_space(6.0);
+            rows(ui, &[
+                (
+                    "Kurz gesagt",
+                    "Für normales Surfen ist B die bessere Wahl – auch beim Tempo. A lohnt sich bisher \
+                     nur zum Ausprobieren."
+                        .into(),
+                ),
+                (
+                    "Tempo",
+                    "Im Alltag etwa gleich schnell: Der erste Inhalt erscheint in beiden nach rund 0,8 s. \
+                     Ganz fertig geladen ist B meist etwas früher (DuckDuckGo-Suche: B 1,0–1,2 s, A 1,6–1,9 s). \
+                     Servo startet erst, wenn A zum ersten Mal gebraucht wird – die erste Seite danach \
+                     dauert etwas länger."
+                        .into(),
+                ),
+                (
+                    "B nehmen",
+                    "Immer – das ist der Standard: Online-Banking, Logins, Einkaufen, Mediatheken, \
+                     Videoplattformen, alles Wichtige. B läuft auf praktisch jeder Seite."
+                        .into(),
+                ),
+                (
+                    "A nehmen",
+                    format!(
+                        "Zum Ausprobieren auf einfachen Seiten zum Lesen (Wikipedia, Nachrichten, Blogs). \
+                         {mod_key}+E merkt sich A für diese Domain; geht etwas kaputt, mit {mod_key}+E zurück. \
+                         Stürzt A ab, wechselt Yul von selbst zu B (Schild orange)."
+                    ),
+                ),
+                (
+                    "Sicherheit B",
+                    if cfg!(target_os = "macos") {
+                        "Sicherer, deshalb Standard: Apples WebKit (wie Safari) mit dessen Sandbox. \
+                         Sicherheitsupdates kommen automatisch mit macOS, unabhängig von Yul."
+                    } else {
+                        "Sicherer, deshalb Standard: Microsofts Edge-Engine mit Chromiums ausgereifter Sandbox. \
+                         Sicherheitsupdates kommen automatisch über Windows, unabhängig von Yul."
+                    }
+                    .into(),
+                ),
+                (
+                    "Sicherheit A",
+                    "Abgeschirmt, aber weniger erprobt: Servo ist ein junges Projekt, viel weniger geprüft \
+                     als Chromium, und Korrekturen kommen nur mit neuen Yul-Versionen. Yul sperrt Servo \
+                     deshalb ein: Es sieht nur seinen eigenen Ordner (keine anderen Dateien, kein \
+                     localhost), darf keine Programme starten, endet mit Yul, lehnt ungültige Zertifikate \
+                     ab und öffnet Pop-ups nur nach echtem Klick. Logins und Zahlungen trotzdem lieber in B."
+                        .into(),
+                ),
+            ]);
+            if cfg!(target_os = "macos") {
+                ui.label(RichText::new("Auf dem Mac gibt es bisher nur B.").weak());
+            }
 
             ui.add_space(16.0);
             ui.label(RichText::new("Tastenkürzel").size(16.0).color(theme::ACCENT));

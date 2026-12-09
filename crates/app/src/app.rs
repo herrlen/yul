@@ -770,6 +770,9 @@ impl Yul {
                 self.compiler.borrow_mut().set_current_view(view);
                 self.last_bounds = None;
                 self.webview_visible = snap.is_none();
+                // Mac: erst jetzt ist WebKit bereit, alte Inkognito-Speicher aufzuräumen.
+                #[cfg(target_os = "macos")]
+                crate::private::mac::after_first_view();
                 if let Some(url) = &start {
                     self.nav_started = Some(Instant::now());
                     match &snap {

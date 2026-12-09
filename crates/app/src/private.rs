@@ -73,7 +73,8 @@ pub mod mac {
 
     static STORE: OnceLock<Store> = OnceLock::new();
 
-    /// Einmal beim Start: Speicher für diese Sitzung festlegen, Reste alter Sitzungen löschen.
+    /// Einmal beim Start: Speicher für diese Sitzung festlegen. Reste alter Sitzungen löscht
+    /// erst [`after_first_view`].
     pub fn init(private: bool) {
         let custom = macos_major() >= 14;
         let store = match (private, custom) {
@@ -83,7 +84,16 @@ pub mod mac {
         };
         let _ = STORE.set(store);
         log::info!("Mac-Website-Daten: {store:?}");
-        if custom {
+    }
+
+    /// Nach der ersten Webansicht: Reste alter Inkognito-Sitzungen löschen. Nicht früher –
+    /// `fetchAllDataStoreIdentifiers` stürzte unter macOS 14.3 (WebKit 19617) beim Start ab,
+    /// solange noch keine Webansicht existierte: WebKit war nicht initialisiert und schickte
+    /// die Antwort an einen Haupt-Loop, den es noch nicht gab (Nullzeiger in
+    /// `WTF::RunLoop::dispatch`).
+    pub fn after_first_view() {
+        static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if macos_major() >= 14 && !DONE.swap(true, std::sync::atomic::Ordering::Relaxed) {
             remove_stale();
         }
     }

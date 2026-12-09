@@ -70,5 +70,12 @@ jobs:
         run: |
           gh release delete mac-test --yes --cleanup-tag || true
           gh release create mac-test dist/Yul-macOS.dmg dist/Yul-macOS-app.tar.gz --prerelease --target "$GITHUB_SHA" \
-            --title "Yul für Mac (Testversion)" \
-            --notes "Yul-macOS.dmg öffnen, Yul in „Programme“ ziehen, beim ersten Start Rechtsklick → Öffnen (nicht von Apple signiert). Stand: $GITHUB_SHA"
+            --title "Zwischenstand Mac-Build (nicht zum Herunterladen)" \
+            --notes "**Das ist kein Release.** Hier legt der Mac-Build seine Dateien ab; release.ps1 holt sie sich für das nächste Yul-Release. Nicht löschen.
+
+          **Yul herunterladen (Windows und Mac):** https://github.com/herrlen/yul-releases/releases/latest
+
+          - Windows: https://github.com/herrlen/yul-releases/releases/latest/download/Yul-Windows-x64.zip
+          - Mac: https://github.com/herrlen/yul-releases/releases/latest/download/Yul-macOS.dmg
+
+          Stand: $GITHUB_SHA"

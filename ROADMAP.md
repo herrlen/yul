@@ -103,7 +103,7 @@ Ziel: Yul sieht überall gleich aus – schwarzer Browser, Orange als Akzent fü
 - [x] Seiten können keine Yul-Befehle mehr vortäuschen: Kürzel kommen unter Windows aus WebView2 (`AcceleratorKeyPressed`) bzw. aus dem Servo-Fenster, `key:`-Nachrichten aus Seiten werden ignoriert (Mac: nur bei wirklich gedrückten Tasten). Getestet: vorgetäuschte Kürzel in beiden Engines ignoriert, echtes Strg+K in Engine B. Echte Kürzel in Servo vom Nutzer geprüft (5. Dezember 2026).
 - [x] Pop-ups nur nach echtem Klick oder Tastendruck (WebView2 `IsUserInitiated`, Servo: echte Eingabe im Fenster < 1 s vorher). Getestet: ohne Klick in beiden Engines blockiert, mit Tastendruck in Engine B geöffnet. In Servo mit Klick vom Nutzer geprüft.
 - [x] Servo lehnt ungültige Zertifikate ab (badssl.com: abgelaufen, selbstsigniert, falscher Host). Eigene deutsche Fehlerseiten für Zertifikats- und Netzwerkfehler (`servo-host/resources`), „Trotzdem öffnen“ nur unter „Erweitert“.
-- [ ] Sicherungskopie des Update-Signaturschlüssels (`%USERPROFILE%\.yul-release`) – Aufgabe des Nutzers.
+- [x] Sicherungskopie des Update-Signaturschlüssels (`%USERPROFILE%\.yul-release`) auf der externen Platte unter `D:\Yul-Sicherung` (9. 12. 2026, Prüfsumme verglichen, `LIESMICH.txt` erklärt das Wiederherstellen). Liegt die Platte am selben Ort wie der PC, schützt sie nicht vor Brand oder Diebstahl – eine zweite Kopie (z. B. im Passwortmanager) wäre gut.
 
 ## Allgemein
 

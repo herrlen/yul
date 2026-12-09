@@ -25,7 +25,7 @@ url.workspace = true
 [target.'cfg(windows)'.dependencies]
 # Gleiche Versionen wie in wry, damit die COM-Typen zusammenpassen.
 webview2-com = "0.39"
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_Security", "Win32_Security_Credentials", "Win32_Security_Isolation", "Win32_Security_Authorization", "Win32_System_Pipes", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_SystemInformation", "Win32_System_Power", "Networking_Connectivity", "Win32_System_Threading", "Win32_System_Time", "Win32_System_JobObjects", "Win32_Storage_FileSystem", "Win32_Graphics_Dwm", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_Security", "Win32_Security_Credentials", "Win32_Security_Isolation", "Win32_Security_Authorization", "Win32_System_Pipes", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_SystemInformation", "Win32_System_Power", "Networking_Connectivity", "Win32_System_Threading", "Win32_System_Time", "Win32_System_JobObjects", "Win32_Storage_FileSystem", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging"] }
 windows-core = "0.62"
 # Dateiauswahl für Uploads, wenn Servo im AppContainer läuft (wie im Servo-Prozess).
 rfd = { version = "0.18", default-features = false }
@@ -37,7 +37,7 @@ objc2 = "0.6"
 block2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "NSArray", "NSError", "NSGeometry", "NSProcessInfo", "NSString"] }
 objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-app-kit", "WKContentRuleList", "WKContentRuleListStore", "WKSnapshotConfiguration", "WKUserContentController", "WKUserScript", "WKWebView"] }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "objc2-core-graphics", "objc2-quartz-core", "NSAlert", "NSApplication", "NSButton", "NSCell", "NSControl", "NSCursor", "NSEvent", "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep", "NSMenu", "NSMenuItem", "NSPanel", "NSResponder", "NSText", "NSTextField", "NSTrackingArea", "NSUserInterfaceItemIdentification", "NSView", "NSWindow"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "objc2-core-graphics", "objc2-quartz-core", "NSAlert", "NSApplication", "NSButton", "NSCell", "NSControl", "NSCursor", "NSEvent", "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep", "NSMenu", "NSMenuItem", "NSPanel", "NSResponder", "NSScreen", "NSText", "NSTextField", "NSTrackingArea", "NSUserInterfaceItemIdentification", "NSView", "NSWindow"] }
 # Servo-Ansichten (Engine A): Servos Ebene per CALayerHost, Dialoge über die Haupt-Queue.
 objc2-quartz-core = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "CALayer"] }
 dispatch2 = "0.3"

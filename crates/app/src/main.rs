@@ -25,6 +25,7 @@ mod snapshot_mac;
 mod snapshot_win;
 mod stack;
 mod theme;
+mod tile;
 mod updater;
 
 use std::time::Instant;

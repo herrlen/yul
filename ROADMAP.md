@@ -25,6 +25,10 @@ Stand: 8. Dezember 2026. Die Phasen 1–6 aus `SPEC.md` sind umgesetzt; hier ste
 - [x] Menü zeigt die Versionsnummer (der Mac-Screenshot vom 8. 12. stammte von einer Version vor dem 4. 12. – ohne Menü, Zurück/Vor, „+“, Bilder im Stapel und Orange).
 - [ ] Mac: aktuelle DMG installieren (der alte Stand hatte noch keinen Auto-Updater) und Leiste, Hinweise, Dashboard-Bilder, geteilte Ansicht, Privat-Fenster prüfen.
 
+## Wünsche vom 9. Dezember 2026
+
+- [x] **„4 Fenster“** (Knopf mit 2 × 2 Kästen neben „+“, Menü „4 Fenster nebeneinander“): Das jetzige Fenster rückt ins linke obere Viertel, drei neue Yul-Fenster (eigene Prozesse, selber Modus privat/normal, `--tile=x,y,w,h`) füllen die übrigen Viertel des Bildschirms ohne Taskleiste. Die neuen Fenster starten leer statt mit der zuletzt offenen Seite. Windows rechnet die unsichtbaren Ziehränder heraus, damit keine Lücken bleiben (`crates/app/src/tile.rs`). Geprüft unter Windows (Testprofil, UI Automation, 1920 × 1080): vier Fenster à 960 × 540. **Offen:** vom Nutzer bestätigen; Mac ungetestet (dort `NSScreen.visibleFrame` + `setFrame`).
+
 ## Design-Sprint: schwarz mit Orange (geplant am 6. Dezember 2026)
 
 Ziel: Yul sieht überall gleich aus – schwarzer Browser, Orange als Akzent für Rahmen und Knöpfe. Blau, Grün und Rot nur als Signalfarben mit fester Bedeutung, nie als Schmuck.

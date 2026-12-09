@@ -42,11 +42,11 @@ use crate::updater::Updater;
 const BAR_HEIGHT: f32 = 40.0;
 const SUGGESTION_HEIGHT: f32 = 28.0;
 const MAX_SUGGESTIONS: usize = 6;
-/// Knöpfe mit gezeichnetem Symbol (Zurück, Vor, „+“, „☰“).
+/// Knöpfe mit gezeichnetem Symbol (Zurück, Vor, „+“, „4 Fenster“, „☰“).
 const ICON_SIZE: f32 = 28.0;
 const MENU_WIDTH: f32 = 300.0;
 const MENU_ITEM_HEIGHT: f32 = 30.0;
-const MENU_ITEMS: usize = 4;
+const MENU_ITEMS: usize = 5;
 const MENU_PADDING: f32 = 4.0;
 /// Zeile mit der Versionsnummer unter den Menüeinträgen.
 const MENU_VERSION_HEIGHT: f32 = 20.0;
@@ -61,6 +61,8 @@ enum MenuPick {
     Action(Action),
     /// Fenster im anderen Modus (privat ↔ normal) öffnen.
     OtherWindow,
+    /// Vier Fenster auf dem Bildschirm verteilen.
+    FourWindows,
 }
 
 /// Hinweis zu einem Element der Leiste. egui-Tooltips lägen unter der Seite (die WebView ist
@@ -328,6 +330,8 @@ pub struct Yul {
     last_restore: Option<Duration>,
     last_capture: Option<Duration>,
     restores: u32,
+    /// Mit `--tile` gestartet: im ersten Frame in dieses Viertel des Bildschirms rücken.
+    tile_at: Option<crate::tile::Area>,
 }
 
 impl Yul {
@@ -391,8 +395,14 @@ impl Yul {
         let snap_files = SnapshotFiles::new(web_dir.join("snapshots"))
             .map_err(|e| log::error!("Snapshot-Ordner: {e:#}"))
             .ok();
+        // Neues Fenster aus „4 Fenster“: startet leer statt mit der zuletzt offenen Seite
+        // (die zeigt schon das Fenster, aus dem es kam).
+        let tile_at = crate::tile::arg();
+        if tile_at.is_some() {
+            settings.last_url.clear();
+        }
         // Beim Start den zuletzt angezeigten Eintrag zurückholen (mit Screenshot).
-        let startup_snapshot = if settings.restore_last_page {
+        let startup_snapshot = if settings.restore_last_page && tile_at.is_none() {
             store
                 .get_setting(K_CURRENT)
                 .ok()
@@ -518,6 +528,7 @@ impl Yul {
             last_restore: None,
             last_capture: None,
             restores: 0,
+            tile_at,
         }
     }
 
@@ -1823,8 +1834,8 @@ impl Yul {
             if update_ready.is_some() {
                 right_width += 8.0 * char_w + spacing;
             }
-            // „+“ und „☰“.
-            right_width += 2.0 * (ICON_SIZE + spacing);
+            // „+“, „4 Fenster“ und „☰“.
+            right_width += 3.0 * (ICON_SIZE + spacing);
             let edit = egui::TextEdit::singleline(&mut self.omnibox)
                 .id(self.omnibox_id)
                 .hint_text("Suchen oder Adresse eingeben")
@@ -1867,6 +1878,11 @@ impl Yul {
             self.hint(&plus, || "Neue Seite (Strg+T) – die jetzige bleibt im Dashboard".into());
             if plus.clicked() {
                 self.run_action(Action::NewPage);
+            }
+            let four = icon_button(ui, Icon::Tile, false);
+            self.hint(&four, || "4 Fenster: dieses und drei neue teilen sich den Bildschirm".into());
+            if four.clicked() {
+                self.open_four_windows();
             }
             if let Some(v) = &update_ready {
                 let label = theme::badge(" Update ", theme::GOOD);
@@ -1977,6 +1993,9 @@ impl Yul {
                 if item(ui, "Neue Seite", "Strg+T") {
                     pick = Some(MenuPick::NewPage);
                 }
+                if item(ui, "4 Fenster nebeneinander", "") {
+                    pick = Some(MenuPick::FourWindows);
+                }
                 if item(ui, "Dashboard", "Strg+K") {
                     pick = Some(MenuPick::Action(Action::Stack));
                 }
@@ -2009,6 +2028,44 @@ impl Yul {
                 }
             }
             MenuPick::OtherWindow => self.open_other_window(),
+            MenuPick::FourWindows => self.open_four_windows(),
+        }
+    }
+
+    /// „4 Fenster“: Dieses Fenster rückt ins linke obere Viertel des Bildschirms, drei neue
+    /// Yul-Fenster (im selben Modus, je ein eigener Prozess) füllen die übrigen Viertel.
+    fn open_four_windows(&mut self) {
+        let Some(parent) = self.parent else {
+            self.toggle_notice("Yul startet noch – gleich noch einmal versuchen.");
+            return;
+        };
+        let Some(area) = crate::tile::work_area(&parent) else {
+            self.toggle_notice("Der Bildschirm ließ sich nicht ermitteln (Details im Log).");
+            return;
+        };
+        let quarters = crate::tile::quarters(area);
+        let mode = if self.private { "--private" } else { "--normal" };
+        let exe = match std::env::current_exe() {
+            Ok(exe) => exe,
+            Err(e) => {
+                log::error!("4 Fenster: {e}");
+                self.toggle_notice("Die neuen Fenster ließen sich nicht öffnen (Details im Log).");
+                return;
+            }
+        };
+        let mut failed = 0;
+        for q in &quarters[1..] {
+            match std::process::Command::new(&exe).arg(mode).arg(q.arg()).spawn() {
+                Ok(c) => log::info!("4 Fenster: {} geöffnet (Prozess {})", q.arg(), c.id()),
+                Err(e) => {
+                    log::error!("4 Fenster: {e}");
+                    failed += 1;
+                }
+            }
+        }
+        crate::tile::place(&parent, quarters[0]);
+        if failed > 0 {
+            self.toggle_notice("Nicht alle Fenster ließen sich öffnen (Details im Log).");
         }
     }
 
@@ -2906,6 +2963,14 @@ impl eframe::App for Yul {
         if self.frames == 2 {
             self.prepare_startup_reveal();
         }
+        // Aus „4 Fenster“ gestartet: ins eigene Viertel rücken (statt ans Bildschirmmaß anpassen).
+        if let Some(area) = self.tile_at.take() {
+            match Parent::of(frame) {
+                Ok(p) => crate::tile::place(&p, area),
+                Err(e) => log::warn!("4 Fenster: kein Fenster-Handle ({e})"),
+            }
+            self.window_fitted = true;
+        }
         self.fit_window_to_monitor(&ctx);
         self.ensure_engine(frame);
         self.handle_filter_updates();
@@ -3102,6 +3167,8 @@ enum Icon {
     Back,
     Forward,
     Plus,
+    /// Vier Kästen im Quadrat: „4 Fenster“.
+    Tile,
     Menu,
 }
 
@@ -3121,6 +3188,7 @@ fn icon_button(ui: &mut egui::Ui, icon: Icon, active: bool) -> egui::Response {
             Icon::Back => "Zurück",
             Icon::Forward => "Vor",
             Icon::Plus => "Neue Seite",
+            Icon::Tile => "4 Fenster nebeneinander",
             Icon::Menu => "Menü",
         },
     );
@@ -3150,6 +3218,17 @@ fn icon_button(ui: &mut egui::Ui, icon: Icon, active: bool) -> egui::Response {
         Icon::Plus => {
             p.line_segment([c - egui::vec2(s, 0.0), c + egui::vec2(s, 0.0)], stroke);
             p.line_segment([c - egui::vec2(0.0, s), c + egui::vec2(0.0, s)], stroke);
+        }
+        Icon::Tile => {
+            // 2×2 Kästen, je 5 pt, 2 pt Abstand.
+            let (box_size, gap) = (5.0, 2.0);
+            for dx in [-1.0, 1.0] {
+                for dy in [-1.0, 1.0] {
+                    let center = c + egui::vec2(dx, dy) * (box_size + gap) * 0.5;
+                    let r = egui::Rect::from_center_size(center, egui::vec2(box_size, box_size));
+                    p.rect_stroke(r, 1.0, egui::Stroke::new(1.3, color), egui::StrokeKind::Middle);
+                }
+            }
         }
         Icon::Menu => {
             for dy in [-4.5, 0.0, 4.5] {

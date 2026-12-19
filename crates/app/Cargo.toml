@@ -9,7 +9,7 @@ yul-core = { path = "../core" }
 yul-update = { path = "../update" }
 ureq = "3"
 # Lokales Modell: llama.cpp-Server kommt als ZIP.
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 anyhow.workspace = true
 log.workspace = true
 env_logger = "0.11"
